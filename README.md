@@ -1,0 +1,2 @@
+# PocketCartridgeAI1
+AIサービスです

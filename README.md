@@ -1,15 +1,9 @@
 # PocketCartridgeAI1
 
+Android-only prototype for on-device Gemma 4 E2B inference with LiteRT-LM.
 
+## Build
 
-ミドルレンジスマホ単体・完全オフラインで動作する、カートリッジ式の超特化型コーディングAIアプリ。
+Open this repository in Android Studio and let Gradle download the project dependencies.
 
-## コアコンセプト
-- **ベースモデル（約2GB）**：軽量LLM（DeepSeek軽量版 / Qwenなど）
-- **カートリッジ式（3〜4GB）**：言語・フレームワーク特化のLoRA / ローカルRAGデータ
-- **買い切り＆無制限**：通信不要で何度でもコード生成が可能
-
-## 処理パイプライン
-1. **要約（入力整理）**：ユーザーの曖昧な要望を構造化プロンプトに変換
-2. **生成（コード作成）**：カートリッジの知識を使ってコードを生成
-3. **解説（出力補助）**：初心者にも分かりやすく仕様と使い方を解説
+The prototype stores model files outside the APK under app-private storage. It does not bundle a multi-gigabyte model.

@@ -15,9 +15,78 @@ jobs:
       - name: Generate sample html-web-v1.pcart into assets
         run: |
           python3 - << 'EOF'
-          import os, json, sqlite3, hashlib, zipfile
-          # カートリッジ（manifest.json, prompts.json, knowledge.db）を生成し、SHA-256ハッシュを計算してZIP化する処理
-          # 詳細なPythonスクリプトの実装はソース元を確認してください。
+          import os, json, sqlite3, hashlib, zipfile, tempfile
+
+          assets_dir = "app/src/main/assets"
+          os.makedirs(assets_dir, exist_ok=True)
+          pcart_path = os.path.join(assets_dir, "html-web-v1.pcart")
+
+          with tempfile.TemporaryDirectory() as tmp:
+              prompts_path = os.path.join(tmp, "prompts.json")
+              db_path = os.path.join(tmp, "knowledge.db")
+              manifest_path = os.path.join(tmp, "manifest.json")
+
+              prompts_data = {
+                  "code_generation": {
+                      "template": "あなたは親切なWeb開発アシスタントです。以下の参考情報をもとに、初心者にも分かりやすくHTML/CSSコードを生成してください。\n\n【リクエスト】\n{{user_request}}\n\n【参考情報】\n{{knowledge}}"
+                  }
+              }
+              with open(prompts_path, "w", encoding="utf-8") as f:
+                  json.dump(prompts_data, f, ensure_ascii=False, indent=2)
+
+              conn = sqlite3.connect(db_path)
+              cur = conn.cursor()
+              cur.execute("""
+                  CREATE TABLE knowledge (
+                      id INTEGER PRIMARY KEY,
+                      title TEXT NOT NULL,
+                      content TEXT NOT NULL,
+                      source TEXT NOT NULL,
+                      license TEXT NOT NULL
+                  )
+              """)
+              cur.execute("""
+                  CREATE VIRTUAL TABLE knowledge_fts USING fts5(
+                      title, content, content='knowledge', content_rowid='id'
+                  )
+              """)
+              entries = [
+                  (1, "HTML form フォームの基本", "<form action=\"/submit\" method=\"post\">\n  <label for=\"name\">名前:</label>\n  <input type=\"text\" id=\"name\" name=\"name\" required>\n  <button type=\"submit\">送信</button>\n</form>", "MDN Web Docs 概要", "CC-BY-SA 2.5"),
+                  (2, "CSS flex Flexboxレイアウト", ".container {\n  display: flex;\n  justify-content: space-between;\n  align-items: center;\n  gap: 16px;\n}", "CSS Layout Guide", "MIT"),
+                  (3, "HTML button ボタン要素", "<button type=\"button\" class=\"primary-btn\">クリック</button>", "HTML Standard Reference", "CC0")
+              ]
+              cur.executemany("INSERT INTO knowledge VALUES (?, ?, ?, ?, ?)", entries)
+              cur.execute("INSERT INTO knowledge_fts(knowledge_fts) VALUES('rebuild')")
+              conn.commit()
+              conn.close()
+
+              def sha256_file(path):
+                  h = hashlib.sha256()
+                  with open(path, "rb") as f:
+                      for chunk in iter(lambda: f.read(8192), b""):
+                          h.update(chunk)
+                  return h.hexdigest()
+
+              manifest_data = {
+                  "cartridge_id": "html-web-v1",
+                  "name": "HTML & Web コーディング基礎 v1",
+                  "version": "1.0.0",
+                  "compatible_base_models": ["gemma-4-e2b"],
+                  "languages": ["html", "css"],
+                  "frameworks": ["vanilla"],
+                  "hashes": {
+                      "prompts": sha256_file(prompts_path),
+                      "knowledge_db": sha256_file(db_path)
+                  }
+              }
+              with open(manifest_path, "w", encoding="utf-8") as f:
+                  json.dump(manifest_data, f, ensure_ascii=False, indent=2)
+
+              with zipfile.ZipFile(pcart_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                  zf.write(manifest_path, "manifest.json")
+                  zf.write(prompts_path, "prompts.json")
+                  zf.write(db_path, "knowledge.db")
+          print("Generated:", pcart_path)
           EOF
 
       - name: Set up JDK 17
@@ -37,12 +106,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: PocketCartridgeAI1-debug
+          name: PocketCartridgeAI1-debug-${{ github.run_number }}
           path: "**/build/outputs/apk/debug/app-debug.apk"
 
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: PocketCartridgeAI1-debug
-          path: "**/build/outputs/apk/debug/app-debug.apk"

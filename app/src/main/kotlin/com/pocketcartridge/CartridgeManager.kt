@@ -1,0 +1,254 @@
+package com.pocketcartridge
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.InputStream
+import java.security.MessageDigest
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+
+class CartridgeManager(private val context: Context) {
+    private val cartridgesDirectory = File(context.filesDir, "cartridges").apply { mkdirs() }
+
+    fun install(source: InputStream, expectedId: String? = null): CartridgeResult {
+        val tempZip = File.createTempFile("cartridge_", ".pcart", context.cacheDir)
+        return try {
+            tempZip.outputStream().use { output -> source.copyTo(output) }
+            val extractionRoot = File(cartridgesDirectory, "tmp_${System.currentTimeMillis()}").apply { mkdirs() }
+            unzipSafely(tempZip, extractionRoot)
+
+            val manifestFile = File(extractionRoot, "manifest.json")
+            val promptsFile = File(extractionRoot, "prompts.json")
+            val knowledgeFile = File(extractionRoot, "knowledge.db")
+
+            if (!manifestFile.isFile) return CartridgeResult.Failure("manifest.json がありません")
+            if (!promptsFile.isFile) return CartridgeResult.Failure("prompts.json がありません")
+            if (!knowledgeFile.isFile) return CartridgeResult.Failure("knowledge.db がありません")
+
+            val manifest = parseManifest(JSONObject(manifestFile.readText()))
+            if (expectedId != null && manifest.cartridgeId != expectedId) {
+                return CartridgeResult.Failure("カートリッジIDが一致しません: ${manifest.cartridgeId}")
+            }
+
+            verifyHash("prompts.json", promptsFile, manifest.promptsHash)?.let {
+                return CartridgeResult.Failure(it)
+            }
+            verifyHash("knowledge.db", knowledgeFile, manifest.knowledgeHash)?.let {
+                return CartridgeResult.Failure(it)
+            }
+
+            val target = File(cartridgesDirectory, manifest.cartridgeId)
+            if (target.exists()) target.deleteRecursively()
+            if (!extractionRoot.renameTo(target)) extractionRoot.copyRecursively(target, overwrite = true)
+
+            CartridgeResult.Success(
+                Cartridge(
+                    manifest,
+                    JSONObject(File(target, "prompts.json").readText()),
+                    File(target, "knowledge.db"),
+                    target,
+                ),
+            )
+        } catch (error: Exception) {
+            CartridgeResult.Failure("カートリッジの読み込みに失敗しました", error)
+        } finally {
+            tempZip.delete()
+        }
+    }
+
+    fun loadInstalled(cartridgeId: String): CartridgeResult {
+        val dir = File(cartridgesDirectory, cartridgeId)
+        if (!dir.isDirectory) return CartridgeResult.Failure("インストール済みカートリッジが見つかりません")
+
+        return try {
+            val manifestFile = File(dir, "manifest.json")
+            val promptsFile = File(dir, "prompts.json")
+            val knowledgeFile = File(dir, "knowledge.db")
+            val manifest = parseManifest(JSONObject(manifestFile.readText()))
+
+            verifyHash("prompts.json", promptsFile, manifest.promptsHash)?.let {
+                return CartridgeResult.Failure(it)
+            }
+            verifyHash("knowledge.db", knowledgeFile, manifest.knowledgeHash)?.let {
+                return CartridgeResult.Failure(it)
+            }
+
+            CartridgeResult.Success(
+                Cartridge(manifest, JSONObject(promptsFile.readText()), knowledgeFile, dir),
+            )
+        } catch (error: Exception) {
+            CartridgeResult.Failure("カートリッジの読み込みに失敗しました", error)
+        }
+    }
+
+    fun searchKnowledge(cartridge: Cartridge, query: String, limit: Int = 8): List<KnowledgeEntry> {
+        val safeQuery = query.trim().replace("\"", "\"\"")
+        if (safeQuery.isBlank()) return emptyList()
+
+        val database = android.database.sqlite.SQLiteDatabase.openDatabase(
+            cartridge.databaseFile.absolutePath,
+            null,
+            android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
+        )
+
+        return try {
+            val cursor = database.rawQuery(
+                """
+                SELECT id, title, content, source, license
+                FROM knowledge
+                JOIN knowledge_fts ON knowledge_fts.rowid = knowledge.id
+                WHERE knowledge_fts MATCH ?
+                ORDER BY rank
+                LIMIT ?
+                """.trimIndent(),
+                arrayOf("\"$safeQuery\"", limit.toString()),
+            )
+
+            buildList {
+                cursor.use {
+                    val idIndex = it.getColumnIndexOrThrow("id")
+                    val titleIndex = it.getColumnIndexOrThrow("title")
+                    val contentIndex = it.getColumnIndexOrThrow("content")
+                    val sourceIndex = it.getColumnIndexOrThrow("source")
+                    val licenseIndex = it.getColumnIndexOrThrow("license")
+
+                    while (it.moveToNext()) {
+                        add(
+                            KnowledgeEntry(
+                                id = it.getString(idIndex),
+                                title = it.getString(titleIndex),
+                                content = it.getString(contentIndex),
+                                source = it.getString(sourceIndex),
+                                license = it.getString(licenseIndex),
+                            ),
+                        )
+                    }
+                }
+            }
+        } finally {
+            database.close()
+        }
+    }
+
+    fun buildPrompt(cartridge: Cartridge, userRequest: String, knowledgeEntries: List<KnowledgeEntry>): String {
+        val template = cartridge.prompts
+            .optJSONObject("code_generation")
+            ?.optString("template")
+            ?: "要約に基づいてAndroid向けのコードを生成してください。\n\nリクエスト:\n{{user_request}}\n\n参考情報:\n{{knowledge}}"
+
+        val knowledge = if (knowledgeEntries.isEmpty()) {
+            "（関連するローカル知識はありません）"
+        } else {
+            knowledgeEntries.joinToString("\n\n") {
+                "【${it.title}】\n${it.content}\n出典: ${it.source}"
+            }
+        }
+
+        return template
+            .replace("{{user_request}}", userRequest)
+            .replace("{{knowledge}}", knowledge)
+    }
+
+    fun delete(cartridgeId: String): Boolean {
+        val dir = File(cartridgesDirectory, cartridgeId)
+        return !dir.exists() || dir.deleteRecursively()
+    }
+
+    fun installedIds(): List<String> =
+        cartridgesDirectory.listFiles()?.filter { it.isDirectory }?.map { it.name } ?: emptyList()
+
+    private fun parseManifest(json: JSONObject): CartridgeManifest {
+        return CartridgeManifest(
+            cartridgeId = json.getString("cartridge_id"),
+            name = json.optString("name", json.getString("cartridge_id")),
+            version = json.optString("version", "1.0"),
+            compatibleBaseModels = json.optJSONArray("compatible_base_models")?.toStringList() ?: emptyList(),
+            languages = json.optJSONArray("languages")?.toStringList() ?: emptyList(),
+            frameworks = json.optJSONArray("frameworks")?.toStringList() ?: emptyList(),
+            promptsHash = json.optJSONObject("hashes")?.optString("prompts"),
+            knowledgeHash = json.optJSONObject("hashes")?.optString("knowledge_db"),
+        )
+    }
+
+    private fun verifyHash(fileName: String, file: File, expectedHash: String?): String? {
+        if (expectedHash.isNullOrBlank()) return null
+        val actual = sha256(file)
+        return if (actual.equals(expectedHash, ignoreCase = true)) null else "$fileName のSHA-256が一致しません"
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(8192)
+            while (true) {
+                val count = input.read(buffer)
+                if (count == -1) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun unzipSafely(zip: File, destination: File) {
+        val destinationCanonical = destination.canonicalFile
+        val destinationPrefix = destinationCanonical.absolutePath + File.separator
+
+        ZipInputStream(zip.inputStream().buffered()).use { input ->
+            var entry: ZipEntry?
+            while (input.nextEntry.also { entry = it } != null) {
+                val zipEntry = entry ?: continue
+                val output = File(destination, zipEntry.name)
+                val outputCanonical = output.canonicalFile
+
+                if (!outputCanonical.absolutePath.startsWith(destinationPrefix)) {
+                    throw SecurityException("不正なZIPパスです: ${zipEntry.name}")
+                }
+
+                if (zipEntry.isDirectory) {
+                    output.mkdirs()
+                    continue
+                }
+
+                output.parentFile?.mkdirs()
+                output.outputStream().use { outputStream -> input.copyTo(outputStream) }
+                input.closeEntry()
+            }
+        }
+    }
+}
+
+data class CartridgeManifest(
+    val cartridgeId: String,
+    val name: String,
+    val version: String,
+    val compatibleBaseModels: List<String>,
+    val languages: List<String>,
+    val frameworks: List<String>,
+    val promptsHash: String?,
+    val knowledgeHash: String?,
+)
+
+data class Cartridge(
+    val manifest: CartridgeManifest,
+    val prompts: JSONObject,
+    val databaseFile: File,
+    val directory: File,
+)
+
+data class KnowledgeEntry(
+    val id: String,
+    val title: String,
+    val content: String,
+    val source: String,
+    val license: String,
+)
+
+sealed class CartridgeResult {
+    data class Success(val cartridge: Cartridge) : CartridgeResult()
+    data class Failure(val message: String, val cause: Throwable? = null) : CartridgeResult()
+}
+
+private fun JSONArray.toStringList(): List<String> =
+    (0 until length()).map { getString(it) }

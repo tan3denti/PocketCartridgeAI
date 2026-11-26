@@ -1,4 +1,3 @@
-
 package com.pocketcartridge
 
 import android.os.Bundle
@@ -16,43 +15,52 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.ConversationConfig
+import com.google.ai.edge.litertlm.Engine
+import com.google.ai.edge.litertlm.EngineConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 class MainActivity : ComponentActivity() {
-    private lateinit var cartridgeManager: CartridgeManager
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        cartridgeManager = CartridgeManager(this)
-        val initialResult = cartridgeManager.loadInstalled("html-web-v1")
-
         setContent {
             MaterialTheme {
-                MainScreen(
-                    initialResult = initialResult,
-                    cartridgeManager = cartridgeManager,
-                )
+                GemmaTestScreen()
             }
         }
     }
 }
 
 @Composable
-private fun MainScreen(
-    initialResult: CartridgeResult,
-    cartridgeManager: CartridgeManager,
-) {
+private fun GemmaTestScreen() {
     val context = LocalContext.current
-    val currentResult = remember { mutableStateOf(initialResult) }
-    val status = remember { mutableStateOf(formatStatus(initialResult)) }
-    val tapCount = remember { mutableIntStateOf(0) }
-    val prompt = remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+
+    val translator = remember { OfflineTranslator() }
+    val engineState = remember { mutableStateOf<Engine?>(null) }
+    val statusText = remember { mutableStateOf("未初期化：下のボタンでモデルと翻訳辞書を準備してください") }
+    val prompt = remember { mutableStateOf("スイカゲームの簡単なHTMLとJSのコードを書いて") }
+    val englishDebugText = remember { mutableStateOf("") }
     val resultText = remember { mutableStateOf("") }
+    val isBusy = remember { mutableStateOf(false) }
+
+    // 画面終了時にエンジンを解放
+    DisposableEffect(Unit) {
+        onDispose {
+            engineState.value?.close()
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -60,71 +68,140 @@ private fun MainScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(text = "PocketCartridgeAI1", style = MaterialTheme.typography.headlineSmall)
-        Text(text = status.value)
+        Text(text = "PocketCartridgeAI1 - Gemma 4 E2B テスト", style = MaterialTheme.typography.titleMedium)
+        Text(text = statusText.value, style = MaterialTheme.typography.bodySmall)
 
-        val loadedState = currentResult.value
-        if (loadedState is CartridgeResult.Failure) {
-            Button(onClick = {
-                tapCount.intValue += 1
-                try {
-                    context.assets.open("html-web-v1.pcart").use { stream ->
-                        val loaded = cartridgeManager.install(stream, expectedId = "html-web-v1")
-                        currentResult.value = loaded
-                        status.value = formatStatus(loaded)
-                        resultText.value = ""
+        // 1. 初期化ボタン（翻訳モデル準備 ＋ Gemma 4 エンジン起動）
+        if (engineState.value == null) {
+            Button(
+                enabled = !isBusy.value,
+                onClick = {
+                    scope.launch {
+                        isBusy.value = true
+                        try {
+                            statusText.value = "1/2: 翻訳辞書を確認・ダウンロード中..."
+                            withContext(Dispatchers.IO) {
+                                translator.ensureModelsReady()
+                            }
+
+                            val modelFile = File(context.getExternalFilesDir(null), "gemma-4-E2B-it.litertlm")
+                            if (!modelFile.exists()) {
+                                statusText.value = "エラー: モデルが見つかりません\n配置先: \${modelFile.absolutePath}"
+                                isBusy.value = false
+                                return@launch
+                            }
+
+                            statusText.value = "2/2: Gemma 4 E2B エンジンを起動中（数秒かかります）..."
+                            val engine = withContext(Dispatchers.IO) {
+                                val config = EngineConfig(
+                                    modelPath = modelFile.absolutePath,
+                                    backend = Backend.CPU(), // 動作確認後に Backend.GPU() へ変更可
+                                    maxNumTokens = 1024,
+                                )
+                                Engine(config).apply { initialize() }
+                            }
+                            engineState.value = engine
+                            statusText.value = "準備完了！Gemma 4 E2B 待機中"
+                        } catch (e: Exception) {
+                            statusText.value = "初期化エラー: e.javaClass.simpleName: {e.message}"
+                        } finally {
+                            isBusy.value = false
+                        }
                     }
-                } catch (e: Exception) {
-                    status.value = "読込エラー(${tapCount.intValue}回目): ${e.javaClass.simpleName}: ${e.message}"
                 }
-            }) {
-                Text("カートリッジをインストール")
+            ) {
+                Text("Gemma 4 & 翻訳エンジンを起動")
             }
         }
 
-        if (loadedState is CartridgeResult.Success) {
+        // 2. 生成実行エリア（エンジン起動後に表示）
+        if (engineState.value != null) {
             OutlinedTextField(
                 value = prompt.value,
                 onValueChange = { prompt.value = it },
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("HTMLコード生成リクエスト（例: form, button, flex）") },
+                label = { Text("日本語でリクエストを入力") },
+                enabled = !isBusy.value,
             )
 
-            Button(onClick = {
-                try {
-                    val entries = cartridgeManager.searchKnowledge(
-                        cartridge = loadedState.cartridge,
-                        query = prompt.value,
-                        limit = 8,
-                    )
-                    resultText.value = cartridgeManager.buildPrompt(
-                        cartridge = loadedState.cartridge,
-                        userRequest = prompt.value,
-                        knowledgeEntries = entries,
-                    )
-                } catch (e: Exception) {
-                    resultText.value = "検索エラー: ${e.javaClass.simpleName}: ${e.message}\n${e.stackTraceToString().take(500)}"
-                }
-            }) {
-                Text("ローカル知識を検索してプロンプトを作成")
-            }
+            Button(
+                enabled = !isBusy.value && prompt.value.isNotBlank(),
+                onClick = {
+                    val engine = engineState.value ?: return@Button
+                    scope.launch {
+                        isBusy.value = true
+                        resultText.value = ""
+                        englishDebugText.value = ""
+                        try {
+                            // Step 1: 日本語 -> 英語
+                            statusText.value = "Step 1/3: 日本語を英語に翻訳中..."
+                            val englishPrompt = withContext(Dispatchers.IO) {
+                                translator.toEnglish(prompt.value)
+                            }
+                            englishDebugText.value = "【英語プロンプト】\n\$englishPrompt"
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState()),
+                            // Step 2: Gemma 4 E2B で英語推論
+                            statusText.value = "Step 2/3: Gemma 4 E2B が英語で生成中..."
+                            val englishResponse = withContext(Dispatchers.IO) {
+                                val conversation = engine.createConversation(ConversationConfig())
+                                try {
+                                    conversation.sendMessage(englishPrompt).toString()
+                                } finally {
+                                    conversation.close()
+                                }
+                            }
+
+                            // Step 3: 英語 -> 日本語（コードブロックは保護）
+                            statusText.value = "Step 3/3: 解説文を日本語に翻訳中..."
+                            val finalJapanese = withContext(Dispatchers.IO) {
+                                translatePreservingCodeBlocks(translator, englishResponse)
+                            }
+
+                            resultText.value = finalJapanese
+                            statusText.value = "生成完了"
+                        } catch (e: Exception) {
+                            statusText.value = "生成エラー: e.javaClass.simpleName: {e.message}"
+                        } finally {
+                            isBusy.value = false
+                        }
+                    }
+                }
             ) {
-                Text(text = resultText.value)
+                Text(if (isBusy.value) "処理中..." else "英語経由で生成して日本語で表示")
             }
+        }
+
+        // 3. 結果表示エリア（スクロール可能）
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (englishDebugText.value.isNotEmpty()) {
+                Text(
+                    text = englishDebugText.value,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                )
+            }
+            Text(text = resultText.value)
         }
     }
 }
 
-private fun formatStatus(result: CartridgeResult): String = when (result) {
-    is CartridgeResult.Success -> "カートリッジ読込済み: ${result.cartridge.manifest.name}"
-    is CartridgeResult.Failure -> {
-        val detail = result.cause?.let { " (${it.javaClass.simpleName}: ${it.message})" } ?: ""
-        "${result.message}$detail"
+private suspend fun translatePreservingCodeBlocks(
+    translator: OfflineTranslator,
+    englishText: String,
+): String {
+    val parts = englishText.split("```")
+    val translatedParts = parts.mapIndexed { index, part ->
+        if (index % 2 == 1) {
+            "```\$part```"
+        } else {
+            if (part.isBlank()) part else translator.toJapanese(part)
+        }
     }
+    return translatedParts.joinToString("")
 }

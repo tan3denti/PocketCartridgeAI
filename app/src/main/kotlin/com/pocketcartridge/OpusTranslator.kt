@@ -5,7 +5,6 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import org.json.JSONObject
 import java.io.File
-import java.nio.LongBuffer
 
 class OpusTranslator(modelDir: File) : AutoCloseable {
     private val env = OrtEnvironment.getEnvironment()
@@ -82,13 +81,14 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
             inputIds[pieces.size] = eosId
 
             val attentionMask = LongArray(inputIds.size) { 1L }
-            val shape = longArrayOf(1, inputIds.size.toLong())
 
-            val encInputs = java.util.HashMap<String, OnnxTensor>()
-            val inputIdsTensor = OnnxTensor.createTensor(env, LongBuffer.wrap(inputIds), shape)
-            val attentionMaskTensor = OnnxTensor.createTensor(env, LongBuffer.wrap(attentionMask), shape)
-            encInputs.put("input_ids", inputIdsTensor)
-            encInputs.put("attention_mask", attentionMaskTensor)
+            val inputIdsTensor = OnnxTensor.createTensor(env, arrayOf(inputIds))
+            val attentionMaskTensor = OnnxTensor.createTensor(env, arrayOf(attentionMask))
+
+            val encInputs = mapOf<String, OnnxTensor>(
+                "input_ids" to inputIdsTensor,
+                "attention_mask" to attentionMaskTensor
+            )
 
             val encOut = encoder.run(encInputs)
             val hiddenStates = encOut.get(0) as OnnxTensor
@@ -96,23 +96,24 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
             val generated = mutableListOf(padId)
             for (step in 0 until 256) {
                 val decIds = generated.toLongArray()
-                val decInputs = java.util.HashMap<String, OnnxTensor>()
-                val decIdsTensor = OnnxTensor.createTensor(env, LongBuffer.wrap(decIds), longArrayOf(1, decIds.size.toLong()))
-                decInputs.put("input_ids", decIdsTensor)
-                decInputs.put("encoder_attention_mask", attentionMaskTensor)
-                decInputs.put("encoder_hidden_states", hiddenStates)
+                val decIdsTensor = OnnxTensor.createTensor(env, arrayOf(decIds))
+
+                val decInputs = mutableMapOf<String, OnnxTensor>(
+                    "input_ids" to decIdsTensor,
+                    "encoder_attention_mask" to attentionMaskTensor,
+                    "encoder_hidden_states" to hiddenStates
+                )
 
                 var useCacheTensor: OnnxTensor? = null
                 if (decoder.inputNames.contains("use_cache_branch")) {
                     useCacheTensor = OnnxTensor.createTensor(env, booleanArrayOf(false))
-                    decInputs.put("use_cache_branch", useCacheTensor)
+                    decInputs["use_cache_branch"] = useCacheTensor
                 }
 
                 val decOut = decoder.run(decInputs)
                 @Suppress("UNCHECKED_CAST")
                 val logits = (decOut.get(0).value as Array<Array<FloatArray>>)[0].last()
                 val nextId = logits.indices.maxByOrNull { logits[it] }?.toLong() ?: eosId
-                
 
                 decOut.close()
                 decIdsTensor.close()
@@ -143,4 +144,3 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
         }
     }
 }
-

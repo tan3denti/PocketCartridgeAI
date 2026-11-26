@@ -112,6 +112,7 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
                 @Suppress("UNCHECKED_CAST")
                 val logits = (decOut.get(0).value as Array<Array<FloatArray>>)[0].last()
                 val nextId = logits.indices.maxByOrNull { logits[it] }?.toLong() ?: eosId
+                
 
                 decOut.close()
                 decIdsTensor.close()

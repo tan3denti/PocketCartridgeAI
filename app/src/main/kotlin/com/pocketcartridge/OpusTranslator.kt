@@ -73,7 +73,7 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
         fun translate(text: String): String {
             if (text.isBlank()) return text
 
-            val pieces = srcTokenizer.processor.encode(text)
+            val pieces: List<String> = srcTokenizer.tokenize(text)
             val inputIds = LongArray(pieces.size + 1)
             for (i in pieces.indices) {
                 inputIds[i] = tokenToId[pieces[i]] ?: unkId

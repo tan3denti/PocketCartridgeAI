@@ -49,7 +49,6 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
         private val srcTokenizer = SpTokenizer(srcSpmFile.toPath())
         private val tgtTokenizer = SpTokenizer(tgtSpmFile.toPath())
 
-        // MarianMT の vocab.json からトークン文字列 <-> ID の対応表を読み込む
         private val tokenToId: Map<String, Long>
         private val idToToken: Map<Long, String>
         private val eosId: Long
@@ -75,7 +74,6 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
         fun translate(text: String): String {
             if (text.isBlank()) return text
 
-            // 1. 入力テキストをサブワード分割し、vocab.json の ID に変換（末尾に </s> を付与）
             val pieces = srcTokenizer.processor.encode(text)
             val inputIds = LongArray(pieces.size + 1)
             for (i in pieces.indices) {
@@ -86,7 +84,6 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
             val attentionMask = LongArray(inputIds.size) { 1L }
             val shape = longArrayOf(1, inputIds.size.toLong())
 
-            // 2. Encoder 実行
             val encInputs = mapOf(
                 "input_ids" to OnnxTensor.createTensor(env, LongBuffer.wrap(inputIds), shape),
                 "attention_mask" to OnnxTensor.createTensor(env, LongBuffer.wrap(attentionMask), shape)
@@ -94,7 +91,6 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
             val encOut = encoder.run(encInputs)
             val hiddenStates = encOut[0] as OnnxTensor
 
-            // 3. Decoder 自己回帰生成ループ（開始トークンは <pad>）
             val generated = mutableListOf(padId)
             for (step in 0 until 256) {
                 val decIds = generated.toLongArray()
@@ -103,12 +99,12 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
                     "encoder_attention_mask" to encInputs["attention_mask"]!!,
                     "encoder_hidden_states" to hiddenStates
                 )
-                // マージ済みデコーダモデルの場合は use_cache_branch を指定
                 if (decoder.inputNames.contains("use_cache_branch")) {
                     decInputs["use_cache_branch"] = OnnxTensor.createTensor(env, booleanArrayOf(false))
                 }
 
                 val decOut = decoder.run(decInputs)
+                @Suppress("UNCHECKED_CAST")
                 val logits = (decOut[0].value as Array<Array<FloatArray>>)[0].last()
                 val nextId = logits.indices.maxByOrNull { logits[it] }?.toLong() ?: eosId
                 decOut.close()
@@ -122,12 +118,17 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
             encOut.close()
             encInputs.values.forEach { it.close() }
 
-            // 4. ID をサブワード文字列に戻して結合
-            val outPieces = generated.drop(1).mapNotNull { id ->
+            // ID をサブワード文字列に戻し、SentencePiece の内部 ID 配列に変換して decode(IntArray) を呼ぶ
+            val spIds = generated.drop(1).mapNotNull { id ->
                 val tok = idToToken[id]
-                if (tok != null && tok != "<pad>" && tok != "</s>" && tok != "<unk>") tok else null
-            }
-            return tgtTokenizer.processor.decode(outPieces)
+                if (tok != null && tok != "<pad>" && tok != "</s>" && tok != "<unk>") {
+                    tgtTokenizer.processor.pieceToId(tok)
+                } else {
+                    null
+                }
+            }.toIntArray()
+
+            return tgtTokenizer.processor.decode(spIds)
         }
 
         override fun close() {

@@ -84,7 +84,7 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
             val attentionMask = LongArray(inputIds.size) { 1L }
             val shape = longArrayOf(1, inputIds.size.toLong())
 
-            val encInputs = HashMap<String, OnnxTensor>()
+            val encInputs = java.util.HashMap<String, OnnxTensor>()
             val inputIdsTensor = OnnxTensor.createTensor(env, LongBuffer.wrap(inputIds), shape)
             val attentionMaskTensor = OnnxTensor.createTensor(env, LongBuffer.wrap(attentionMask), shape)
             encInputs.put("input_ids", inputIdsTensor)
@@ -96,7 +96,7 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
             val generated = mutableListOf(padId)
             for (step in 0 until 256) {
                 val decIds = generated.toLongArray()
-                val decInputs = HashMap<String, OnnxTensor>()
+                val decInputs = java.util.HashMap<String, OnnxTensor>()
                 val decIdsTensor = OnnxTensor.createTensor(env, LongBuffer.wrap(decIds), longArrayOf(1, decIds.size.toLong()))
                 decInputs.put("input_ids", decIdsTensor)
                 decInputs.put("encoder_attention_mask", attentionMaskTensor)
@@ -142,3 +142,4 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
         }
     }
 }
+

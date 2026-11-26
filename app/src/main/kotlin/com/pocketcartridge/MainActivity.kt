@@ -30,6 +30,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import java.io.FileOutputStream
+
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -71,46 +76,54 @@ private fun GemmaTestScreen() {
         Text(text = "PocketCartridgeAI1 - Gemma 4 E2B テスト", style = MaterialTheme.typography.titleMedium)
         Text(text = statusText.value, style = MaterialTheme.typography.bodySmall)
 
-        // 1. 初期化ボタン（翻訳モデル準備 ＋ Gemma 4 エンジン起動）
+        // 1. ファイル選択＆初期化ボタン
         if (engineState.value == null) {
-            Button(
-                enabled = !isBusy.value,
-                onClick = {
-                    scope.launch {
-                        isBusy.value = true
-                        try {
-                            statusText.value = "1/2: 翻訳辞書を確認・ダウンロード中..."
-                            withContext(Dispatchers.IO) {
-                                translator.ensureModelsReady()
-                            }
+            val internalModelFile = remember { File(context.filesDir, "gemma-4-E2B-it.litertlm") }
 
-                            val modelFile = File(context.getExternalFilesDir(null), "gemma-4-E2B-it.litertlm")
-                            if (!modelFile.exists()) {
-                                statusText.value = "エラー: モデルが見つかりません\n配置先: \${modelFile.absolutePath}"
-                                isBusy.value = false
-                                return@launch
-                            }
+            val filePickerLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument()
+            ) { uri: Uri? ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                scope.launch {
+                    isBusy.value = true
+                    try {
+                        statusText.value = "1/3: 翻訳辞書を確認中..."
+                        withContext(Dispatchers.IO) { translator.ensureModelsReady() }
 
-                            statusText.value = "2/2: Gemma 4 E2B エンジンを起動中（数秒かかります）..."
-                            val engine = withContext(Dispatchers.IO) {
-                                val config = EngineConfig(
-                                    modelPath = modelFile.absolutePath,
-                                    backend = Backend.CPU(), // 動作確認後に Backend.GPU() へ変更可
+                        statusText.value = "2/3: モデルをアプリ内部へコピー中（2.6GB・数秒待ちます）..."
+                        withContext(Dispatchers.IO) {
+                            context.contentResolver.openInputStream(uri)?.use { input ->
+                                FileOutputStream(internalModelFile).use { output ->
+                                    input.copyTo(output, bufferSize = 1024 * 1024)
+                                }
+                            }
+                        }
+
+                        statusText.value = "3/3: Gemma 4 E2B エンジンを起動中..."
+                        val engine = withContext(Dispatchers.IO) {
+                            Engine(
+                                EngineConfig(
+                                    modelPath = internalModelFile.absolutePath,
+                                    backend = Backend.CPU(),
                                     maxNumTokens = 1024,
                                 )
-                                Engine(config).apply { initialize() }
-                            }
-                            engineState.value = engine
-                            statusText.value = "準備完了！Gemma 4 E2B 待機中"
-                        } catch (e: Exception) {
-                            statusText.value = "初期化エラー: ${e.javaClass.simpleName}: ${e.message}"
-                        } finally {
-                            isBusy.value = false
+                            ).apply { initialize() }
                         }
+                        engineState.value = engine
+                        statusText.value = "準備完了！Gemma 4 E2B 待機中"
+                    } catch (e: Exception) {
+                        statusText.value = "初期化エラー: ${e.javaClass.simpleName}: ${e.message}"
+                    } finally {
+                        isBusy.value = false
                     }
                 }
+            }
+
+            Button(
+                enabled = !isBusy.value,
+                onClick = { filePickerLauncher.launch(arrayOf("*/*")) }
             ) {
-                Text("Gemma 4 & 翻訳エンジンを起動")
+                Text("Downloadからモデルファイルを選択して起動")
             }
         }
 

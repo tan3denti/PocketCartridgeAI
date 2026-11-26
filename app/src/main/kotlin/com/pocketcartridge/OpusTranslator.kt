@@ -84,9 +84,11 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
             val attentionMask = LongArray(inputIds.size) { 1L }
             val shape = longArrayOf(1, inputIds.size.toLong())
 
-            val encInputs = mapOf(
-                "input_ids" to OnnxTensor.createTensor(env, LongBuffer.wrap(inputIds), shape),
-                "attention_mask" to OnnxTensor.createTensor(env, LongBuffer.wrap(attentionMask), shape)
+val encInputs = mapOf<String, OnnxTensor>(
+    "input_ids" to OnnxTensor.createTensor(env, LongBuffer.wrap(inputIds), shape),
+    "attention_mask" to OnnxTensor.createTensor(env, LongBuffer.wrap(attentionMask), shape)
+)
+
             )
             val encOut = encoder.run(encInputs)
             val hiddenStates = encOut[0] as OnnxTensor

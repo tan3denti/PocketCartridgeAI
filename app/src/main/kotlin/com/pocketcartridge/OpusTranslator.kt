@@ -89,7 +89,6 @@ val encInputs = mapOf<String, OnnxTensor>(
     "attention_mask" to OnnxTensor.createTensor(env, LongBuffer.wrap(attentionMask), shape)
 )
 
-            )
             val encOut = encoder.run(encInputs)
             val hiddenStates = encOut[0] as OnnxTensor
 

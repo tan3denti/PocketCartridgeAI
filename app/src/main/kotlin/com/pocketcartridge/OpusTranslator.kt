@@ -85,21 +85,27 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
             val shape = longArrayOf(1, inputIds.size.toLong())
 
             val encInputs = HashMap<String, OnnxTensor>()
-            encInputs["input_ids"] = OnnxTensor.createTensor(env, LongBuffer.wrap(inputIds), shape)
-            encInputs["attention_mask"] = OnnxTensor.createTensor(env, LongBuffer.wrap(attentionMask), shape)
+            val inputIdsTensor = OnnxTensor.createTensor(env, LongBuffer.wrap(inputIds), shape)
+            val attentionMaskTensor = OnnxTensor.createTensor(env, LongBuffer.wrap(attentionMask), shape)
+            encInputs.put("input_ids", inputIdsTensor)
+            encInputs.put("attention_mask", attentionMaskTensor)
 
             val encOut = encoder.run(encInputs)
-            val hiddenStates = encOut[0] as OnnxTensor
+            val hiddenStates = encOut.get(0) as OnnxTensor
 
             val generated = mutableListOf(padId)
             for (step in 0 until 256) {
                 val decIds = generated.toLongArray()
                 val decInputs = HashMap<String, OnnxTensor>()
-                decInputs["input_ids"] = OnnxTensor.createTensor(env, LongBuffer.wrap(decIds), longArrayOf(1, decIds.size.toLong()))
-                decInputs["encoder_attention_mask"] = encInputs["attention_mask"]!!
-                decInputs["encoder_hidden_states"] = hiddenStates
+                val decIdsTensor = OnnxTensor.createTensor(env, LongBuffer.wrap(decIds), longArrayOf(1, decIds.size.toLong()))
+                decInputs.put("input_ids", decIdsTensor)
+                decInputs.put("encoder_attention_mask", attentionMaskTensor)
+                decInputs.put("encoder_hidden_states", hiddenStates)
+
+                var useCacheTensor: OnnxTensor? = null
                 if (decoder.inputNames.contains("use_cache_branch")) {
-                    decInputs["use_cache_branch"] = OnnxTensor.createTensor(env, booleanArrayOf(false))
+                    useCacheTensor = OnnxTensor.createTensor(env, booleanArrayOf(false))
+                    decInputs.put("use_cache_branch", useCacheTensor)
                 }
 
                 val decOut = decoder.run(decInputs)
@@ -108,15 +114,16 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
                 val nextId = logits.indices.maxByOrNull { logits[it] }?.toLong() ?: eosId
 
                 decOut.close()
-                decInputs["input_ids"]?.close()
-                decInputs["use_cache_branch"]?.close()
+                decIdsTensor.close()
+                useCacheTensor?.close()
 
                 if (nextId == eosId) break
                 generated.add(nextId)
             }
 
             encOut.close()
-            encInputs.values.forEach { it.close() }
+            inputIdsTensor.close()
+            attentionMaskTensor.close()
 
             // サブワード記号（▁ = U+2581）をスペースに戻して文字列を復元
             return generated.drop(1)

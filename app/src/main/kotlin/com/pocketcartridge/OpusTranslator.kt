@@ -98,7 +98,34 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
                 decInputs["input_ids"] = OnnxTensor.createTensor(env, LongBuffer.wrap(decIds), longArrayOf(1, decIds.size.toLong()))
                 decInputs["encoder_attention_mask"] = encInputs["attention_mask"]!!
                 decInputs["encoder_hidden_states"] = hiddenStates
+                if (decoder.inputNames.contains("use_cache_branch")) {
+                    decInputs["use_cache_branch"] = OnnxTensor.createTensor(env, booleanArrayOf(false))
+                }
 
+                val decOut = decoder.run(decInputs)
+                @Suppress("UNCHECKED_CAST")
+                val logits = (decOut.get(0).value as Array<Array<FloatArray>>)[0].last()
+                val nextId = logits.indices.maxByOrNull { logits[it] }?.toLong() ?: eosId
+
+                decOut.close()
+                decInputs["input_ids"]?.close()
+                decInputs["use_cache_branch"]?.close()
+
+                if (nextId == eosId) break
+                generated.add(nextId)
+            }
+
+            encOut.close()
+            encInputs.values.forEach { it.close() }
+
+            // サブワード記号（▁ = U+2581）をスペースに戻して文字列を復元
+            return generated.drop(1)
+                .mapNotNull { id -> idToToken[id] }
+                .filter { tok -> tok != "<pad>" && tok != "</s>" && tok != "<unk>" }
+                .joinToString("")
+                .replace("\u2581", " ")
+                .trim()
+        }
 
         override fun close() {
             encoder.close()
@@ -108,4 +135,3 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
         }
     }
 }
-

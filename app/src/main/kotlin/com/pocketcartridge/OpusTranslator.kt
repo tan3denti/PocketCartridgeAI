@@ -89,7 +89,7 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
                 "attention_mask" to OnnxTensor.createTensor(env, LongBuffer.wrap(attentionMask), shape)
             )
             val encOut = encoder.run(encInputs)
-            val hiddenStates = encOut[0] as OnnxTensor
+            val hiddenStates = encOut.get(0) as OnnxTensor
 
             val generated = mutableListOf(padId)
             for (step in 0 until 256) {
@@ -105,7 +105,7 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
 
                 val decOut = decoder.run(decInputs)
                 @Suppress("UNCHECKED_CAST")
-                val logits = (decOut[0].value as Array<Array<FloatArray>>)[0].last()
+                val logits = (decOut.get(0).value as Array<Array<FloatArray>>)[0].last()
                 val nextId = logits.indices.maxByOrNull { logits[it] }?.toLong() ?: eosId
                 decOut.close()
                 decInputs["input_ids"]?.close()
@@ -118,17 +118,13 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
             encOut.close()
             encInputs.values.forEach { it.close() }
 
-            // ID をサブワード文字列に戻し、SentencePiece の内部 ID 配列に変換して decode(IntArray) を呼ぶ
-            val spIds = generated.drop(1).mapNotNull { id ->
-                val tok = idToToken[id]
-                if (tok != null && tok != "<pad>" && tok != "</s>" && tok != "<unk>") {
-                    tgtTokenizer.processor.pieceToId(tok)
-                } else {
-                    null
-                }
-            }.toIntArray()
-
-            return tgtTokenizer.processor.decode(spIds)
+            // サブワード記号（▁ = U+2581）をスペースに戻して文字列を復元
+            return generated.drop(1)
+                .mapNotNull { id -> idToToken[id] }
+                .filter { tok -> tok != "<pad>" && tok != "</s>" && tok != "<unk>" }
+                .joinToString("")
+                .replace("\u2581", " ")
+                .trim()
         }
 
         override fun close() {
@@ -139,3 +135,4 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
         }
     }
 }
+

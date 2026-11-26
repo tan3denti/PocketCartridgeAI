@@ -45,3 +45,9 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
+dependencies {
+    // 既存の依存関係...
+
+    // LiteRT-LM Android SDK
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")
+}

@@ -89,7 +89,8 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
                 "attention_mask" to OnnxTensor.createTensor(env, LongBuffer.wrap(attentionMask), shape)
             )
             val encOut = encoder.run(encInputs)
-            val hiddenStates = encOut.get(0) as OnnxTensor
+            val hiddenStates = encOut[0] as OnnxTensor
+
 
             val generated = mutableListOf(padId)
             for (step in 0 until 256) {
@@ -107,6 +108,7 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
                 @Suppress("UNCHECKED_CAST")
                 val logits = (decOut.get(0).value as Array<Array<FloatArray>>)[0].last()
                 val nextId = logits.indices.maxByOrNull { logits[it] }?.toLong() ?: eosId
+
                 decOut.close()
                 decInputs["input_ids"]?.close()
                 decInputs["use_cache_branch"]?.close()

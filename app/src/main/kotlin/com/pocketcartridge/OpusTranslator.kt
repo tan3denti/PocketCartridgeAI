@@ -84,52 +84,21 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
             val attentionMask = LongArray(inputIds.size) { 1L }
             val shape = longArrayOf(1, inputIds.size.toLong())
 
-                        val encInputs = HashMap<String, OnnxTensor>()
+            val encInputs = HashMap<String, OnnxTensor>()
             encInputs["input_ids"] = OnnxTensor.createTensor(env, LongBuffer.wrap(inputIds), shape)
             encInputs["attention_mask"] = OnnxTensor.createTensor(env, LongBuffer.wrap(attentionMask), shape)
-
-)
 
             val encOut = encoder.run(encInputs)
             val hiddenStates = encOut[0] as OnnxTensor
 
-
             val generated = mutableListOf(padId)
             for (step in 0 until 256) {
                 val decIds = generated.toLongArray()
-                val decInputs = mutableMapOf<String, OnnxTensor>(
-                    "input_ids" to OnnxTensor.createTensor(env, LongBuffer.wrap(decIds), longArrayOf(1, decIds.size.toLong())),
-                    "encoder_attention_mask" to encInputs["attention_mask"]!!,
-                    "encoder_hidden_states" to hiddenStates
-                )
-                if (decoder.inputNames.contains("use_cache_branch")) {
-                    decInputs["use_cache_branch"] = OnnxTensor.createTensor(env, booleanArrayOf(false))
-                }
+                val decInputs = HashMap<String, OnnxTensor>()
+                decInputs["input_ids"] = OnnxTensor.createTensor(env, LongBuffer.wrap(decIds), longArrayOf(1, decIds.size.toLong()))
+                decInputs["encoder_attention_mask"] = encInputs["attention_mask"]!!
+                decInputs["encoder_hidden_states"] = hiddenStates
 
-                val decOut = decoder.run(decInputs)
-                @Suppress("UNCHECKED_CAST")
-                val logits = (decOut.get(0).value as Array<Array<FloatArray>>)[0].last()
-                val nextId = logits.indices.maxByOrNull { logits[it] }?.toLong() ?: eosId
-
-                decOut.close()
-                decInputs["input_ids"]?.close()
-                decInputs["use_cache_branch"]?.close()
-
-                if (nextId == eosId) break
-                generated.add(nextId)
-            }
-
-            encOut.close()
-            encInputs.values.forEach { it.close() }
-
-            // サブワード記号（▁ = U+2581）をスペースに戻して文字列を復元
-            return generated.drop(1)
-                .mapNotNull { id -> idToToken[id] }
-                .filter { tok -> tok != "<pad>" && tok != "</s>" && tok != "<unk>" }
-                .joinToString("")
-                .replace("\u2581", " ")
-                .trim()
-        }
 
         override fun close() {
             encoder.close()

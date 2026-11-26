@@ -103,7 +103,7 @@ private fun GemmaTestScreen() {
                             engineState.value = engine
                             statusText.value = "準備完了！Gemma 4 E2B 待機中"
                         } catch (e: Exception) {
-                            statusText.value = "初期化エラー: e.javaClass.simpleName: {e.message}"
+                            statusText.value = "初期化エラー: ${e.javaClass.simpleName}: ${e.message}"
                         } finally {
                             isBusy.value = false
                         }
@@ -160,7 +160,7 @@ private fun GemmaTestScreen() {
                             resultText.value = finalJapanese
                             statusText.value = "生成完了"
                         } catch (e: Exception) {
-                            statusText.value = "生成エラー: e.javaClass.simpleName: {e.message}"
+                            statusText.value = "生成エラー: $e.javaClass.simpleName: ${e.message}"
                         } finally {
                             isBusy.value = false
                         }

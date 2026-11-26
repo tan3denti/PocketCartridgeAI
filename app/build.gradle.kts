@@ -44,16 +44,10 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui-tooling-preview")
     debugImplementation("androidx.compose.ui:ui-tooling")
-    implementation("com.google.mlkit:translate:17.0.3")
-}
-dependencies {
-    // 既存の依存関係...
 
-    // LiteRT-LM Android SDK
+    // LiteRT-LM Android SDK (Gemma 4 E2B)
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")
-}
-dependencies {
-    implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")
-    // オフライン日英・英日翻訳（約30MBの軽量モデルを自動取得）
+
+    // ML Kit オフライン翻訳
     implementation("com.google.mlkit:translate:17.0.3")
 }

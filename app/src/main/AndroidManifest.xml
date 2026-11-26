@@ -5,6 +5,9 @@
         android:allowBackup="false"
         android:label="PocketCartridgeAI1"
         android:theme="@style/Theme.PocketCartridgeAI1">
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
+<uses-native-library android:name="libvndksupport.so" android:required="false" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true">

@@ -51,3 +51,8 @@ dependencies {
     // LiteRT-LM Android SDK
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")
 }
+dependencies {
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")
+    // オフライン日英・英日翻訳（約30MBの軽量モデルを自動取得）
+    implementation("com.google.mlkit:translate:17.0.3")
+}

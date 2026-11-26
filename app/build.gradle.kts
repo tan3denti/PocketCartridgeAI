@@ -52,6 +52,10 @@ dependencies {
     // LiteRT-LM Android SDK (Gemma 4 E2B)
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")
 
-    // ML Kit オフライン翻訳
-    implementation("com.google.mlkit:translate:17.0.3")
+    // ONNX Runtime Android（翻訳専用モデル実行エンジン）
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+
+    // NLLB-200 用の SentencePiece トークナイザー
+    implementation("ai.djl.sentencepiece:sentencepiece:0.31.1")
+
 }

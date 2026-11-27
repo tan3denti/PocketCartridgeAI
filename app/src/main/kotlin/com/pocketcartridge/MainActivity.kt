@@ -241,41 +241,71 @@ private fun GemmaChatScreen() {
                 Spacer(Modifier.width(8.dp))
                 Button(
                     enabled = !isBusy && inputText.isNotBlank(),
-onClick = {
-val userMsg = inputText
-inputText = ""
-messages.add(ChatMessage(true, userMsg))
-scope.launch {
-isBusy = true
-try {
-statusText = "OPUS-MT で英語に翻訳中..."
-val enPrompt = withContext(Dispatchers.IO) { translator!!.toEnglish(userMsg) }
-statusText = "Gemma 4 思考・生成中..."
-val enRes = withContext(Dispatchers.IO) {
-val conv = engine!!.createConversation(ConversationConfig())
-try { conv.sendMessage(enPrompt).toString() } finally { conv.close() }
+                Button(
+                    enabled = !isBusy && inputText.isNotBlank(),
+                    onClick = {
+                        val userMsg = inputText
+                        inputText = ""
+                        messages.add(ChatMessage(true, userMsg))
+
+                        scope.launch {
+                            isBusy = true
+                            try {
+                                statusText = "OPUS-MT で英語に翻訳中..."
+                                val enPrompt = withContext(Dispatchers.IO) {
+                                    translator!!.toEnglish(userMsg)
+                                }
+
+                                statusText = "Gemma 4 思考・生成中..."
+                                val enRes = withContext(Dispatchers.IO) {
+                                    val conv = engine!!.createConversation(ConversationConfig())
+                                    try {
+                                        conv.sendMessage(enPrompt).toString()
+                                    } finally {
+                                        conv.close()
+                                    }
+                                }
+
+                                statusText = "OPUS-MT で日本語に翻訳中..."
+                                val jaRes = withContext(Dispatchers.IO) {
+                                    translateKeepingCode(translator!!, enRes)
+                                }
+
+                                messages.add(ChatMessage(false, jaRes))
+                                statusText = "待機中"
+                            } catch (e: Exception) {
+                                messages.add(
+                                    ChatMessage(
+                                        false,
+                                        "エラー: ${e.javaClass.simpleName}: ${e.message}"
+                                    )
+                                )
+                                statusText = "エラー発生"
+                            } finally {
+                                isBusy = false
+                            }
+                        }
+                    }
+                ) {
+                    Text("送信")
+                }
+            }
+        }
+    }
 }
-statusText = "OPUS-MT で日本語に翻訳中..."
-val jaRes = withContext(Dispatchers.IO) { translateKeepingCode(translator!!, enRes) }
-messages.add(ChatMessage(false, jaRes))
-statusText = "待機中"
-} catch (e: Exception) {
-messages.add(ChatMessage(false, "エラー: ${e.javaClass.simpleName}: ${e.message}"))
-statusText = "エラー発生"
-} finally {
-isBusy = false
-}
-}
-}
-) { Text("送信") }
-}
-}
-}
-}
-private suspend fun translateKeepingCode(translator: OpusTranslator, text: String): String {
-val fence = "```"
-return text.split(fence).mapIndexed { index, part ->
-if (index % 2 == 1) fence + part + fence
-else if (part.isBlank()) part else translator.toJapanese(part)
-}.joinToString("")
+
+private suspend fun translateKeepingCode(
+    translator: OpusTranslator,
+    text: String
+): String {
+    val fence = "```"
+    return text.split(fence).mapIndexed { index, part ->
+        if (index % 2 == 1) {
+            fence + part + fence
+        } else if (part.isBlank()) {
+            part
+        } else {
+            translator.toJapanese(part)
+        }
+    }.joinToString("")
 }

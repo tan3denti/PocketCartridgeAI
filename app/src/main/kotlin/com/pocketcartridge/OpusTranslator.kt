@@ -1,10 +1,12 @@
 package com.pocketcartridge
 
-import ai.djl.sentencepiece.SpTokenizer
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 class OpusTranslator(modelDir: File) : AutoCloseable {
     private val env = OrtEnvironment.getEnvironment()
@@ -14,7 +16,6 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
         encoderFile = File(modelDir, "ja_en_encoder.onnx"),
         decoderFile = File(modelDir, "ja_en_decoder.onnx"),
         srcSpmFile = File(modelDir, "ja_en_source.spm"),
-        tgtSpmFile = File(modelDir, "ja_en_target.spm"),
         vocabFile = File(modelDir, "ja_en_vocab.json")
     )
 
@@ -23,7 +24,6 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
         encoderFile = File(modelDir, "en_ja_encoder.onnx"),
         decoderFile = File(modelDir, "en_ja_decoder.onnx"),
         srcSpmFile = File(modelDir, "en_ja_source.spm"),
-        tgtSpmFile = File(modelDir, "en_ja_target.spm"),
         vocabFile = File(modelDir, "en_ja_vocab.json")
     )
 
@@ -40,13 +40,11 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
         encoderFile: File,
         decoderFile: File,
         srcSpmFile: File,
-        tgtSpmFile: File,
         vocabFile: File
     ) : AutoCloseable {
         private val encoder = env.createSession(encoderFile.absolutePath)
         private val decoder = env.createSession(decoderFile.absolutePath)
-        private val srcTokenizer = SpTokenizer(srcSpmFile.toPath())
-        private val tgtTokenizer = SpTokenizer(tgtSpmFile.toPath())
+        private val tokenizer = PureKotlinSpmTokenizer(srcSpmFile)
 
         private val tokenToId: Map<String, Long>
         private val idToToken: Map<Long, String>
@@ -73,7 +71,7 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
         fun translate(text: String): String {
             if (text.isBlank()) return text
 
-            val pieces: List<String> = srcTokenizer.tokenize(text)
+            val pieces = tokenizer.tokenize(text)
             val inputIds = LongArray(pieces.size + 1)
             for (i in pieces.indices) {
                 inputIds[i] = tokenToId[pieces[i]] ?: unkId
@@ -139,8 +137,146 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
         override fun close() {
             encoder.close()
             decoder.close()
-            srcTokenizer.close()
-            tgtTokenizer.close()
         }
     }
+
+    /**
+     * Android環境でJNIエラーを起こさない純粋Kotlin製 SentencePiece (Unigram) トークナイザ
+     * .spm (ModelProto) から語彙とスコアを直接パースし、ビタビ法で最尤サブワード分割を行う
+     */
+    private class PureKotlinSpmTokenizer(spmFile: File) {
+        private val pieceScores = HashMap<String, Float>()
+        private var maxPieceLen = 1
+
+        init {
+            parseSpmProto(spmFile.readBytes())
+        }
+
+        fun tokenize(rawText: String): List<String> {
+            // SentencePiece標準の前処理：連続空白を1つにし、先頭と空白を ▁ (U+2581) に置換
+            val normalized = "\u2581" + rawText.trim().replace(Regex("\\s+"), " ").replace(" ", "\u2581")
+            val n = normalized.length
+            if (n == 0) return emptyList()
+
+            val bestScore = FloatArray(n + 1) { Float.NEGATIVE_INFINITY }
+            val bestLen = IntArray(n + 1) { 1 }
+            bestScore[0] = 0f
+
+            for (i in 0 until n) {
+                if (bestScore[i] == Float.NEGATIVE_INFINITY) continue
+                val limit = minOf(n, i + maxPieceLen)
+                var matched = false
+                for (j in (i + 1)..limit) {
+                    val sub = normalized.substring(i, j)
+                    val score = pieceScores[sub]
+                    if (score != null) {
+                        matched = true
+                        val candidate = bestScore[i] + score
+                        if (candidate > bestScore[j]) {
+                            bestScore[j] = candidate
+                            bestLen[j] = j - i
+                        }
+                    }
+                }
+                // 未知文字は1文字単位でペナルティ付き遷移
+                if (!matched) {
+                    val candidate = bestScore[i] - 100f
+                    if (candidate > bestScore[i + 1]) {
+                        bestScore[i + 1] = candidate
+                        bestLen[i + 1] = 1
+                    }
+                }
+            }
+
+            val result = ArrayList<String>()
+            var pos = n
+            while (pos > 0) {
+                val len = bestLen[pos]
+                result.add(normalized.substring(pos - len, pos))
+                pos -= len
+            }
+            result.reverse()
+            return result
+        }
+
+        private fun parseSpmProto(bytes: ByteArray) {
+            val stream = ByteArrayInputStream(bytes)
+            while (stream.available() > 0) {
+                val tag = readVarint(stream).toInt()
+                val fieldNum = tag ushr 3
+                val wireType = tag and 0x07
+                if (fieldNum == 1 && wireType == 2) {
+                    val len = readVarint(stream).toInt()
+                    val pieceBytes = ByteArray(len)
+                    stream.read(pieceBytes)
+                    parseSentencePiece(pieceBytes)
+                } else {
+                    skipField(stream, wireType)
+                }
+            }
+        }
+
+        private fun parseSentencePiece(bytes: ByteArray) {
+            val stream = ByteArrayInputStream(bytes)
+            var piece = ""
+            var score = 0f
+            var type = 1 // 1 = NORMAL
+            while (stream.available() > 0) {
+                val tag = readVarint(stream).toInt()
+                val fieldNum = tag ushr 3
+                val wireType = tag and 0x07
+                when {
+                    fieldNum == 1 && wireType == 2 -> {
+                        val len = readVarint(stream).toInt()
+                        val strBytes = ByteArray(len)
+                        stream.read(strBytes)
+                        piece = String(strBytes, Charsets.UTF_8)
+                    }
+                    fieldNum == 2 && wireType == 5 -> {
+                        val b = ByteArray(4)
+                        stream.read(b)
+                        score = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).float
+                    }
+                    fieldNum == 3 && wireType == 0 -> {
+                        type = readVarint(stream).toInt()
+                    }
+                    else -> skipField(stream, wireType)
+                }
+            }
+            // NORMAL(1) または USER_DEFINED(4) のトークンのみ辞書に登録
+            if (piece.isNotEmpty() && (type == 1 || type == 4)) {
+                pieceScores[piece] = score
+                if (piece.length > maxPieceLen) {
+                    maxPieceLen = piece.length
+                }
+            }
+        }
+
+        private fun readVarint(stream: ByteArrayInputStream): Long {
+            var result = 0L
+            var shift = 0
+            while (true) {
+                val b = stream.read()
+                if (b == -1) break
+                result = result or ((b and 0x7F).toLong() shl shift)
+                if ((b and 0x80) == 0) break
+                shift += 7
+            }
+            return result
+        }
+
+        private fun skipField(stream: ByteArrayInputStream, wireType: Int) {
+            when (wireType) {
+                0 -> readVarint(stream)
+                1 -> stream.skip(8)
+                2 -> {
+                    val len = readVarint(stream)
+                    stream.skip(len)
+                }
+stream.skip(len)
+}
+5 -> stream.skip(4)
+}
+}
+}
 }

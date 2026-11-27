@@ -22,6 +22,7 @@ import com.google.ai.edge.litertlm.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.zip.ZipInputStream
@@ -49,6 +50,7 @@ private fun GemmaChatScreen() {
     var statusText by remember { mutableStateOf("未起動：翻訳ZIPとGemmaモデルを選択してください") }
     var inputText by remember { mutableStateOf("") }
     var isBusy by remember { mutableStateOf(false) }
+    var readyTrigger by remember { mutableIntStateOf(0) }
     val messages = remember { mutableStateListOf<ChatMessage>() }
 
     DisposableEffect(Unit) {
@@ -58,26 +60,61 @@ private fun GemmaChatScreen() {
         }
     }
 
-    fun isOpusReady(): Boolean = File(opusDir, "ja_en_encoder.onnx").exists() && File(opusDir, "en_ja_encoder.onnx").exists()
+    val requiredOpusFiles = remember {
+        listOf(
+            "ja_en_encoder.onnx", "ja_en_decoder.onnx", "ja_en_source.spm", "ja_en_target.spm", "ja_en_vocab.json",
+            "en_ja_encoder.onnx", "en_ja_decoder.onnx", "en_ja_source.spm", "en_ja_target.spm", "en_ja_vocab.json"
+        )
+    }
+
+    fun isOpusReady(): Boolean {
+        @Suppress("UNUSED_EXPRESSION")
+        readyTrigger
+        return requiredOpusFiles.all { name ->
+            val f = File(opusDir, name)
+            f.exists() && f.length() > 0L
+        }
+    }
+
+    fun isGemmaReady(): Boolean {
+        @Suppress("UNUSED_EXPRESSION")
+        readyTrigger
+        return internalModelFile.exists() && internalModelFile.length() > 0L
+    }
 
     suspend fun initAll() {
-        if (!internalModelFile.exists()) {
+        if (!isGemmaReady()) {
             statusText = "Gemma 4 モデルが未選択です"
             return
         }
         if (!isOpusReady()) {
-            statusText = "OPUS-MT 翻訳ZIPが未選択です"
+            statusText = "OPUS-MT 翻訳モデルが不足しています"
             return
         }
-        statusText = "OPUS-MT 翻訳エンジンを読み込み中..."
-        val op = withContext(Dispatchers.IO) { OpusTranslator(opusDir) }
-        translator = op
-
-        statusText = "Gemma 4 E2B 起動中（数秒かかります）..."
-        engine = withContext(Dispatchers.IO) {
-            Engine(EngineConfig(modelPath = internalModelFile.absolutePath, backend = Backend.CPU(), maxNumTokens = 2048)).apply { initialize() }
+        try {
+            statusText = "OPUS-MT 翻訳エンジンを読み込み中..."
+            val op = withContext(Dispatchers.IO) { OpusTranslator(opusDir) }
+            translator = op
+        } catch (e: Exception) {
+            statusText = "OPUS初期化エラー: ${e.javaClass.simpleName}: ${e.message}"
+            return
         }
-        statusText = "待機中（OPUS-MT 翻訳 ＋ Gemma 4 E2B）"
+
+        try {
+            statusText = "Gemma 4 E2B 起動中（数秒かかります）..."
+            engine = withContext(Dispatchers.IO) {
+                Engine(
+                    EngineConfig(
+                        modelPath = internalModelFile.absolutePath,
+                        backend = Backend.CPU(),
+                        maxNumTokens = 2048
+                    )
+                ).apply { initialize() }
+            }
+            statusText = "待機中（OPUS-MT 翻訳 ＋ Gemma 4 E2B）"
+        } catch (e: Exception) {
+            statusText = "Gemma初期化エラー: ${e.javaClass.simpleName}: ${e.message}"
+        }
     }
 
     val gemmaPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -91,11 +128,16 @@ private fun GemmaChatScreen() {
                         FileOutputStream(internalModelFile).use { output -> input.copyTo(output, 1024 * 1024) }
                     }
                 }
+                readyTrigger++
                 statusText = "Gemma 4 モデル保存完了"
                 if (isOpusReady()) initAll()
             } catch (e: Exception) {
-                statusText = "Gemma読込エラー: e.javaClass.simpleName: {e.message}"
-            } finally { isBusy = false }
+                if (internalModelFile.exists()) internalModelFile.delete()
+                readyTrigger++
+                statusText = "Gemma読込エラー: ${e.javaClass.simpleName}: ${e.message}"
+            } finally {
+                isBusy = false
+            }
         }
     }
 
@@ -103,16 +145,20 @@ private fun GemmaChatScreen() {
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             isBusy = true
+            var unzipSuccess = false
             try {
                 statusText = "OPUS-MT ZIPを解凍中..."
                 withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        ZipInputStream(input).use { zis ->
+                    opusDir.listFiles()?.forEach { it.delete() }
+                    context.contentResolver.openInputStream(uri)?.use { rawInput ->
+                        ZipInputStream(BufferedInputStream(rawInput)).use { zis ->
                             var entry = zis.nextEntry
                             while (entry != null) {
                                 if (!entry.isDirectory) {
                                     val fileName = File(entry.name).name
-                                    FileOutputStream(File(opusDir, fileName)).use { out -> zis.copyTo(out) }
+                                    if (fileName.isNotEmpty() && !fileName.startsWith(".")) {
+                                        FileOutputStream(File(opusDir, fileName)).use { out -> zis.copyTo(out) }
+                                    }
                                 }
                                 zis.closeEntry()
                                 entry = zis.nextEntry
@@ -120,11 +166,19 @@ private fun GemmaChatScreen() {
                         }
                     }
                 }
+                readyTrigger++
+                unzipSuccess = true
                 statusText = "OPUS-MT 翻訳モデル展開完了"
-                if (internalModelFile.exists()) initAll()
             } catch (e: Exception) {
-                statusText = "ZIP展開エラー: e.javaClass.simpleName: {e.message}"
-            } finally { isBusy = false }
+                opusDir.listFiles()?.forEach { it.delete() }
+                readyTrigger++
+                statusText = "ZIP展開エラー: ${e.javaClass.simpleName}: ${e.message}"
+            }
+
+            if (unzipSuccess && isGemmaReady()) {
+                initAll()
+            }
+            isBusy = false
         }
     }
 
@@ -140,14 +194,15 @@ private fun GemmaChatScreen() {
                         Text(if (isOpusReady()) "OPUS翻訳ZIP (済)" else "1. OPUS翻訳ZIPを選択")
                     }
                     OutlinedButton(enabled = !isBusy, onClick = { gemmaPicker.launch(arrayOf("*/*")) }) {
-                        Text(if (internalModelFile.exists()) "Gemmaモデル (済)" else "2. Gemmaモデルを選択")
+                        Text(if (isGemmaReady()) "Gemmaモデル (済)" else "2. Gemmaモデルを選択")
                     }
                 }
-                if (isOpusReady() && internalModelFile.exists()) {
+                if (isOpusReady() && isGemmaReady()) {
                     Button(enabled = !isBusy, onClick = {
                         scope.launch {
                             isBusy = true
-                            try { initAll() } catch (e: Exception) { statusText = "起動エラー: \${e.message}" } finally { isBusy = false }
+                            initAll()
+                            isBusy = false
                         }
                     }) { Text("保存済みモデルで起動") }
                 }
@@ -186,39 +241,40 @@ private fun GemmaChatScreen() {
                 Spacer(Modifier.width(8.dp))
                 Button(
                     enabled = !isBusy && inputText.isNotBlank(),
-                    onClick = {
-                        val userMsg = inputText
-                        inputText = ""
-                        messages.add(ChatMessage(true, userMsg))
-                        scope.launch {
-                            isBusy = true
-                            try {
-                                statusText = "OPUS-MT で英語に翻訳中..."
-                                val enPrompt = withContext(Dispatchers.IO) { translator!!.toEnglish(userMsg) }
-                                statusText = "Gemma 4 思考・生成中..."
-                                val enRes = withContext(Dispatchers.IO) {
-                                    val conv = engine!!.createConversation(ConversationConfig())
-                                    try { conv.sendMessage(enPrompt).toString() } finally { conv.close() }
-                                }
-                                statusText = "OPUS-MT で日本語に翻訳中..."
-                                val jaRes = withContext(Dispatchers.IO) { translateKeepingCode(translator!!, enRes) }
-                                messages.add(ChatMessage(false, jaRes))
-                                statusText = "待機中"
-                            } catch (e: Exception) {
-                                messages.add(ChatMessage(false, "エラー: \${e.message}"))
-                                statusText = "エラー発生"
-                            } finally { isBusy = false }
-                        }
-                    }
-                ) { Text("送信") }
-            }
-        }
-    }
+onClick = {
+val userMsg = inputText
+inputText = ""
+messages.add(ChatMessage(true, userMsg))
+scope.launch {
+isBusy = true
+try {
+statusText = "OPUS-MT で英語に翻訳中..."
+val enPrompt = withContext(Dispatchers.IO) { translator!!.toEnglish(userMsg) }
+statusText = "Gemma 4 思考・生成中..."
+val enRes = withContext(Dispatchers.IO) {
+val conv = engine!!.createConversation(ConversationConfig())
+try { conv.sendMessage(enPrompt).toString() } finally { conv.close() }
 }
-
+statusText = "OPUS-MT で日本語に翻訳中..."
+val jaRes = withContext(Dispatchers.IO) { translateKeepingCode(translator!!, enRes) }
+messages.add(ChatMessage(false, jaRes))
+statusText = "待機中"
+} catch (e: Exception) {
+messages.add(ChatMessage(false, "エラー: ${e.javaClass.simpleName}: ${e.message}"))
+statusText = "エラー発生"
+} finally {
+isBusy = false
+}
+}
+}
+) { Text("送信") }
+}
+}
+}
+}
 private suspend fun translateKeepingCode(translator: OpusTranslator, text: String): String {
-    val fence = "```"
-    return text.split(fence).mapIndexed { index, part ->
+val fence = "```"
+return text.split(fence).mapIndexed { index, part ->
 if (index % 2 == 1) fence + part + fence
 else if (part.isBlank()) part else translator.toJapanese(part)
 }.joinToString("")

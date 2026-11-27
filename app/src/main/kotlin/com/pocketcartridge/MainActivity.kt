@@ -241,8 +241,6 @@ private fun GemmaChatScreen() {
                 Spacer(Modifier.width(8.dp))
                 Button(
                     enabled = !isBusy && inputText.isNotBlank(),
-                Button(
-                    enabled = !isBusy && inputText.isNotBlank(),
                     onClick = {
                         val userMsg = inputText
                         inputText = ""

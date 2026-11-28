@@ -267,14 +267,16 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
             return result
         }
 
-private fun skipField(stream: ByteArrayInputStream, wireType: Int) {
-    when (wireType) {
-        0 -> readVarint(stream)
-        1 -> stream.skip(8L)
-        2 -> {
-            val len = readVarint(stream)
-            stream.skip(len)
+        private fun skipField(stream: ByteArrayInputStream, wireType: Int) {
+            when (wireType) {
+                0 -> readVarint(stream)
+                1 -> stream.skip(8L)
+                2 -> {
+                    val len = readVarint(stream)
+                    stream.skip(len)
+                }
+                5 -> stream.skip(4L)
+            }
         }
-        5 -> stream.skip(4L)
     }
 }

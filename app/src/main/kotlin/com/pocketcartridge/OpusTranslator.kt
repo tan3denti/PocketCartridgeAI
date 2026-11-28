@@ -58,14 +58,14 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
             val i2t = mutableMapOf<Long, String>()
             for (key in json.keys()) {
                 val id = json.getLong(key)
-                t2i[key] = id
-                i2t[id] = key
+                t2i.put(key, id)
+                i2t.put(id, key)
             }
             tokenToId = t2i
             idToToken = i2t
-            eosId = t2i["</s>"] ?: 0L
-            padId = t2i["<pad>"] ?: 65000L
-            unkId = t2i["<unk>"] ?: 1L
+            eosId = t2i.get("</s>") ?: 0L
+            padId = t2i.get("<pad>") ?: eosId
+            unkId = t2i.get("<unk>") ?: 1L
         }
 
         fun translate(text: String): String {
@@ -74,9 +74,9 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
             val pieces = tokenizer.tokenize(text)
             val inputIds = LongArray(pieces.size + 1)
             for (i in pieces.indices) {
-                inputIds[i] = tokenToId[pieces[i]] ?: unkId
+                inputIds.set(i, tokenToId.get(pieces.get(i)) ?: unkId)
             }
-            inputIds[pieces.size] = eosId
+            inputIds.set(pieces.size, eosId)
 
             val attentionMask = LongArray(inputIds.size) { 1L }
 
@@ -105,19 +105,29 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
                 var useCacheTensor: OnnxTensor? = null
                 if (decoder.inputNames.contains("use_cache_branch")) {
                     useCacheTensor = OnnxTensor.createTensor(env, booleanArrayOf(false))
-                    decInputs["use_cache_branch"] = useCacheTensor
+                    decInputs.put("use_cache_branch", useCacheTensor)
                 }
 
                 val decOut = decoder.run(decInputs)
                 @Suppress("UNCHECKED_CAST")
-                val logits = (decOut.get(0).value as Array<Array<FloatArray>>)[0].last()
-                val nextId = logits.indices.maxByOrNull { logits[it] }?.toLong() ?: eosId
+                val rawLogits = decOut.get(0).value as Array<Array<FloatArray>>
+                val logits = rawLogits.get(0).last()
+
+                // 最初のステップでは eosId / padId を選ばないように抑制する
+                if (step == 0) {
+                    val eosIdx = eosId.toInt()
+                    val padIdx = padId.toInt()
+                    if (eosIdx in logits.indices) logits.set(eosIdx, Float.NEGATIVE_INFINITY)
+                    if (padIdx in logits.indices) logits.set(padIdx, Float.NEGATIVE_INFINITY)
+                }
+
+                val nextId = logits.indices.maxByOrNull { logits.get(it) }?.toLong() ?: eosId
 
                 decOut.close()
                 decIdsTensor.close()
                 useCacheTensor?.close()
 
-                if (nextId == eosId) break
+                if (step > 0 && nextId == eosId) break
                 generated.add(nextId)
             }
 
@@ -125,9 +135,8 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
             inputIdsTensor.close()
             attentionMaskTensor.close()
 
-            // サブワード記号（▁ = U+2581）をスペースに戻して文字列を復元
             return generated.drop(1)
-                .mapNotNull { id -> idToToken[id] }
+                .mapNotNull { id -> idToToken.get(id) }
                 .filter { tok -> tok != "<pad>" && tok != "</s>" && tok != "<unk>" }
                 .joinToString("")
                 .replace("\u2581", " ")
@@ -140,10 +149,6 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
         }
     }
 
-    /**
-     * Android環境でJNIエラーを起こさない純粋Kotlin製 SentencePiece (Unigram) トークナイザ
-     * .spm (ModelProto) から語彙とスコアを直接パースし、ビタビ法で最尤サブワード分割を行う
-     */
     private class PureKotlinSpmTokenizer(spmFile: File) {
         private val pieceScores = HashMap<String, Float>()
         private var maxPieceLen = 1
@@ -153,37 +158,35 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
         }
 
         fun tokenize(rawText: String): List<String> {
-            // SentencePiece標準の前処理：連続空白を1つにし、先頭と空白を ▁ (U+2581) に置換
             val normalized = "\u2581" + rawText.trim().replace(Regex("\\s+"), " ").replace(" ", "\u2581")
             val n = normalized.length
             if (n == 0) return emptyList()
 
             val bestScore = FloatArray(n + 1) { Float.NEGATIVE_INFINITY }
             val bestLen = IntArray(n + 1) { 1 }
-            bestScore[0] = 0f
+            bestScore.set(0, 0f)
 
             for (i in 0 until n) {
-                if (bestScore[i] == Float.NEGATIVE_INFINITY) continue
+                if (bestScore.get(i) == Float.NEGATIVE_INFINITY) continue
                 val limit = minOf(n, i + maxPieceLen)
                 var matched = false
                 for (j in (i + 1)..limit) {
                     val sub = normalized.substring(i, j)
-                    val score = pieceScores[sub]
+                    val score = pieceScores.get(sub)
                     if (score != null) {
                         matched = true
-                        val candidate = bestScore[i] + score
-                        if (candidate > bestScore[j]) {
-                            bestScore[j] = candidate
-                            bestLen[j] = j - i
+                        val candidate = bestScore.get(i) + score
+                        if (candidate > bestScore.get(j)) {
+                            bestScore.set(j, candidate)
+                            bestLen.set(j, j - i)
                         }
                     }
                 }
-                // 未知文字は1文字単位でペナルティ付き遷移
                 if (!matched) {
-                    val candidate = bestScore[i] - 100f
-                    if (candidate > bestScore[i + 1]) {
-                        bestScore[i + 1] = candidate
-                        bestLen[i + 1] = 1
+                    val candidate = bestScore.get(i) - 100f
+                    if (candidate > bestScore.get(i + 1)) {
+                        bestScore.set(i + 1, candidate)
+                        bestLen.set(i + 1, 1)
                     }
                 }
             }
@@ -191,7 +194,7 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
             val result = ArrayList<String>()
             var pos = n
             while (pos > 0) {
-                val len = bestLen[pos]
+                val len = bestLen.get(pos)
                 result.add(normalized.substring(pos - len, pos))
                 pos -= len
             }
@@ -220,7 +223,7 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
             val stream = ByteArrayInputStream(bytes)
             var piece = ""
             var score = 0f
-            var type = 1 // 1 = NORMAL
+            var type = 1
             while (stream.available() > 0) {
                 val tag = readVarint(stream).toInt()
                 val fieldNum = tag ushr 3
@@ -243,9 +246,8 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
                     else -> skipField(stream, wireType)
                 }
             }
-            // NORMAL(1) または USER_DEFINED(4) のトークンのみ辞書に登録
             if (piece.isNotEmpty() && (type == 1 || type == 4)) {
-                pieceScores[piece] = score
+                pieceScores.put(piece, score)
                 if (piece.length > maxPieceLen) {
                     maxPieceLen = piece.length
                 }
@@ -267,21 +269,14 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
 
         private fun skipField(stream: ByteArrayInputStream, wireType: Int) {
             when (wireType) {
-                0 -> {
-                    readVarint(stream)
-                }
-                1 -> {
-                    stream.skip(8L)
-                }
-                2 -> {
-                    val len = readVarint(stream)
-                    stream.skip(len)
-                }
-                5 -> {
-                    stream.skip(4L)
-                }
-            }
-        }
-    }
+0 -> readVarint(stream)
+1 -> stream.skip(8L)
+2 -> {
+val len = readVarint(stream)
+stream.skip(len)
 }
-
+5 -> stream.skip(4L)
+}
+}
+}
+}

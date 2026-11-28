@@ -185,6 +185,10 @@ private fun GemmaChatScreen() {
     Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
         Text("PocketCartridgeAI1", style = MaterialTheme.typography.titleMedium)
         Text(statusText, style = MaterialTheme.typography.bodySmall)
+        if (isBusy) {
+            Spacer(Modifier.height(4.dp))
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
         Spacer(Modifier.height(8.dp))
 
         if (engine == null || translator == null) {
@@ -245,65 +249,47 @@ private fun GemmaChatScreen() {
                         val userMsg = inputText
                         inputText = ""
                         messages.add(ChatMessage(true, userMsg))
-
                         scope.launch {
                             isBusy = true
                             try {
                                 statusText = "OPUS-MT で英語に翻訳中..."
-                                val enPrompt = withContext(Dispatchers.IO) {
-                                    translator!!.toEnglish(userMsg)
-                                }
-
-                                statusText = "Gemma 4 思考・生成中..."
+                                val enPrompt = withContext(Dispatchers.IO) { translator!!.toEnglish(userMsg) }
+                                statusText = "Gemma 4 思考・生成中... (英訳: \$enPrompt)"
+                                val promptToSend = enPrompt.ifBlank { userMsg }
                                 val enRes = withContext(Dispatchers.IO) {
                                     val conv = engine!!.createConversation(ConversationConfig())
                                     try {
-                                        conv.sendMessage(enPrompt).toString()
+                                        val msgObj = conv.sendMessage(promptToSend)
+                                        msgObj.toString()
                                     } finally {
                                         conv.close()
                                     }
                                 }
-
                                 statusText = "OPUS-MT で日本語に翻訳中..."
-                                val jaRes = withContext(Dispatchers.IO) {
-                                    translateKeepingCode(translator!!, enRes)
+                                val jaRes = withContext(Dispatchers.IO) { translateKeepingCode(translator!!, enRes) }
+                                val displayText = jaRes.ifBlank {
+                                    "（空の応答）\n[英訳入力]: \(enPrompt\n[Gemma生出力]: \)enRes"
                                 }
-
-                                messages.add(ChatMessage(false, jaRes))
+                                messages.add(ChatMessage(false, displayText))
                                 statusText = "待機中"
                             } catch (e: Exception) {
-                                messages.add(
-                                    ChatMessage(
-                                        false,
-                                        "エラー: ${e.javaClass.simpleName}: ${e.message}"
-                                    )
-                                )
+                                messages.add(ChatMessage(false, "エラー: \({e.javaClass.simpleName}:\){e.message}"))
                                 statusText = "エラー発生"
                             } finally {
                                 isBusy = false
                             }
                         }
                     }
-                ) {
-                    Text("送信")
-                }
+                ) { Text("送信") }
             }
         }
     }
 }
 
-private suspend fun translateKeepingCode(
-    translator: OpusTranslator,
-    text: String
-): String {
+private suspend fun translateKeepingCode(translator: OpusTranslator, text: String): String {
     val fence = "```"
     return text.split(fence).mapIndexed { index, part ->
-        if (index % 2 == 1) {
-            fence + part + fence
-        } else if (part.isBlank()) {
-            part
-        } else {
-            translator.toJapanese(part)
-        }
+        if (index % 2 == 1) fence + part + fence
+        else if (part.isBlank()) part else translator.toJapanese(part)
     }.joinToString("")
 }

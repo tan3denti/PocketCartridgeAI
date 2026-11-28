@@ -254,7 +254,7 @@ private fun GemmaChatScreen() {
                             try {
                                 statusText = "OPUS-MT で英語に翻訳中..."
                                 val enPrompt = withContext(Dispatchers.IO) { translator!!.toEnglish(userMsg) }
-                                statusText = "Gemma 4 思考・生成中... (英訳: \$enPrompt)"
+                                statusText = "Gemma 4 思考・生成中... (英訳: " + enPrompt + ")"
                                 val promptToSend = enPrompt.ifBlank { userMsg }
                                 val enRes = withContext(Dispatchers.IO) {
                                     val conv = engine!!.createConversation(ConversationConfig())
@@ -268,12 +268,12 @@ private fun GemmaChatScreen() {
                                 statusText = "OPUS-MT で日本語に翻訳中..."
                                 val jaRes = withContext(Dispatchers.IO) { translateKeepingCode(translator!!, enRes) }
                                 val displayText = jaRes.ifBlank {
-                                    "（空の応答）\n[英訳入力]: \(enPrompt\n[Gemma生出力]: \)enRes"
+                                    "（空の応答）\n[英訳入力]: " + enPrompt + "\n[Gemma生出力]: " + enRes
                                 }
                                 messages.add(ChatMessage(false, displayText))
                                 statusText = "待機中"
                             } catch (e: Exception) {
-                                messages.add(ChatMessage(false, "エラー: \({e.javaClass.simpleName}:\){e.message}"))
+                                messages.add(ChatMessage(false, "エラー: " + e.javaClass.simpleName + ": " + e.message))
                                 statusText = "エラー発生"
                             } finally {
                                 isBusy = false

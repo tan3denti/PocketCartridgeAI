@@ -31,8 +31,7 @@ object CartridgePacker {
         val folderName = rootDoc.name ?: "custom_cartridge"
         val cartridgeName = customName?.takeIf { it.isNotBlank() } ?: folderName
 
-        // 1. フォルダ内のテキストファイルを再帰的に収集
-        val items = mutableListOf<Triple<String, String, String>>() // (title, relPath, content)
+        val items = mutableListOf<Triple<String, String, String>>()
         collectFilesRecursively(context, rootDoc, "", items)
 
         if (items.isEmpty()) {
@@ -42,62 +41,43 @@ object CartridgePacker {
         val tmpDir = File(context.cacheDir, "tmp_pack_${System.currentTimeMillis()}").apply { mkdirs() }
 
         try {
-            // 2. CartridgeManager.kt 完全準拠の SQLite (knowledge + knowledge_fts) を生成
+            // FTS5を使わず、Android標準SQLiteだけで動く通常テーブルを作成する。
             val dbFile = File(tmpDir, "knowledge.db")
             val db = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
-            db.execSQL(
-                """
-                CREATE TABLE knowledge (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    title TEXT NOT NULL,
-                    content TEXT NOT NULL,
-                    source TEXT NOT NULL,
-                    license TEXT NOT NULL
-                );
-                """.trimIndent()
-            )
-            db.execSQL(
-                """
-                CREATE VIRTUAL TABLE knowledge_fts USING fts5(
-                    title,
-                    content,
-                    content='knowledge',
-                    content_rowid='id',
-                    tokenize='unicode61'
-                );
-                """.trimIndent()
-            )
-
-            db.beginTransaction()
             try {
-                val insertKnowledge = db.compileStatement(
-                    "INSERT INTO knowledge (title, content, source, license) VALUES (?, ?, ?, ?);"
-                )
-                val insertFts = db.compileStatement(
-                    "INSERT INTO knowledge_fts (rowid, title, content) VALUES (?, ?, ?);"
+                db.execSQL(
+                    """
+                    CREATE TABLE knowledge (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        title TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        source TEXT NOT NULL,
+                        license TEXT NOT NULL
+                    );
+                    """.trimIndent()
                 )
 
-                for ((title, relPath, content) in items) {
-                    insertKnowledge.clearBindings()
-                    insertKnowledge.bindString(1, title)
-                    insertKnowledge.bindString(2, content)
-                    insertKnowledge.bindString(3, relPath)
-                    insertKnowledge.bindString(4, "Local User Knowledge")
-                    val rowId = insertKnowledge.executeInsert()
-
-                    insertFts.clearBindings()
-                    insertFts.bindLong(1, rowId)
-                    insertFts.bindString(2, title)
-                    insertFts.bindString(3, content)
-                    insertFts.executeInsert()
+                db.beginTransaction()
+                try {
+                    val insertKnowledge = db.compileStatement(
+                        "INSERT INTO knowledge (title, content, source, license) VALUES (?, ?, ?, ?);"
+                    )
+                    for ((title, relPath, content) in items) {
+                        insertKnowledge.clearBindings()
+                        insertKnowledge.bindString(1, title)
+                        insertKnowledge.bindString(2, content)
+                        insertKnowledge.bindString(3, relPath)
+                        insertKnowledge.bindString(4, "Local User Knowledge")
+                        insertKnowledge.executeInsert()
+                    }
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
                 }
-                db.setTransactionSuccessful()
             } finally {
-                db.endTransaction()
                 db.close()
             }
 
-            // 3. CartridgeManager.kt 完全準拠の prompts.json を生成
             val promptsFile = File(tmpDir, "prompts.json")
             val promptsJson = JSONObject().apply {
                 put("code_generation", JSONObject().apply {
@@ -109,7 +89,6 @@ object CartridgePacker {
             }
             promptsFile.writeText(promptsJson.toString(2), Charsets.UTF_8)
 
-            // 4. CartridgeManager.kt 完全準拠の manifest.json を生成
             val slug = cartridgeName.replace(Regex("[^a-zA-Z0-9]+"), "-")
                 .trim('-')
                 .lowercase()
@@ -130,7 +109,6 @@ object CartridgePacker {
             }
             manifestFile.writeText(manifestJson.toString(2), Charsets.UTF_8)
 
-            // 5. .pcart (ZIP) として保存
             val safeFilename = cartridgeName.replace(Regex("[\\\\/*?:\"<>|]"), "_")
             val outDir = File(context.filesDir, "packed_pcarts").apply { mkdirs() }
             val outPcart = File(outDir, "$safeFilename.pcart")

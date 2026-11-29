@@ -1,6 +1,7 @@
 package com.pocketcartridge
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -14,9 +15,10 @@ class CartridgeManager(private val context: Context) {
 
     fun install(source: InputStream, expectedId: String? = null): CartridgeResult {
         val tempZip = File.createTempFile("cartridge_", ".pcart", context.cacheDir)
+        var extractionRoot: File? = null
         return try {
             tempZip.outputStream().use { output -> source.copyTo(output) }
-            val extractionRoot = File(cartridgesDirectory, "tmp_${System.currentTimeMillis()}").apply { mkdirs() }
+            extractionRoot = File(cartridgesDirectory, "tmp_${System.currentTimeMillis()}").apply { mkdirs() }
             unzipSafely(tempZip, extractionRoot)
 
             val manifestFile = File(extractionRoot, "manifest.json")
@@ -39,6 +41,8 @@ class CartridgeManager(private val context: Context) {
                 return CartridgeResult.Failure(it)
             }
 
+            validateKnowledgeDatabase(knowledgeFile)
+
             val target = File(cartridgesDirectory, manifest.cartridgeId)
             if (target.exists()) target.deleteRecursively()
             if (!extractionRoot.renameTo(target)) extractionRoot.copyRecursively(target, overwrite = true)
@@ -52,9 +56,10 @@ class CartridgeManager(private val context: Context) {
                 ),
             )
         } catch (error: Exception) {
-            CartridgeResult.Failure("カートリッジの読み込みに失敗しました", error)
+            CartridgeResult.Failure("カートリッジの読み込みに失敗しました: ${error.message ?: error.javaClass.simpleName}", error)
         } finally {
             tempZip.delete()
+            extractionRoot?.takeIf { it.exists() }?.deleteRecursively()
         }
     }
 
@@ -74,38 +79,47 @@ class CartridgeManager(private val context: Context) {
             verifyHash("knowledge.db", knowledgeFile, manifest.knowledgeHash)?.let {
                 return CartridgeResult.Failure(it)
             }
+            validateKnowledgeDatabase(knowledgeFile)
 
             CartridgeResult.Success(
                 Cartridge(manifest, JSONObject(promptsFile.readText()), knowledgeFile, dir),
             )
         } catch (error: Exception) {
-            CartridgeResult.Failure("カートリッジの読み込みに失敗しました", error)
+            CartridgeResult.Failure("カートリッジの読み込みに失敗しました: ${error.message ?: error.javaClass.simpleName}", error)
         }
     }
 
+    // FTS5に依存せず、全Android標準SQLiteで動くLIKE検索。
     fun searchKnowledge(cartridge: Cartridge, query: String, limit: Int = 8): List<KnowledgeEntry> {
-        val safeQuery = query.trim().replace("\"", "\"\"")
-        if (safeQuery.isBlank()) return emptyList()
+        val terms = makeSearchTerms(query)
+        if (terms.isEmpty() || limit <= 0) return emptyList()
 
-        val database = android.database.sqlite.SQLiteDatabase.openDatabase(
+        val database = SQLiteDatabase.openDatabase(
             cartridge.databaseFile.absolutePath,
             null,
-            android.database.sqlite.SQLiteDatabase.OPEN_READONLY,
+            SQLiteDatabase.OPEN_READONLY,
         )
 
         return try {
-            val cursor = database.rawQuery(
-                """
+            val where = terms.joinToString(" OR ") { "(title LIKE ? ESCAPE '!' OR content LIKE ? ESCAPE '!')" }
+            val sql = """
                 SELECT id, title, content, source, license
                 FROM knowledge
-                JOIN knowledge_fts ON knowledge_fts.rowid = knowledge.id
-                WHERE knowledge_fts MATCH ?
-                ORDER BY rank
+                WHERE $where
+                ORDER BY CASE WHEN title LIKE ? ESCAPE '!' THEN 0 ELSE 1 END, id DESC
                 LIMIT ?
-                """.trimIndent(),
-                arrayOf("\"$safeQuery\"", limit.toString()),
-            )
+            """.trimIndent()
 
+            val args = mutableListOf<String>()
+            terms.forEach { term ->
+                val pattern = likePattern(term)
+                args.add(pattern)
+                args.add(pattern)
+            }
+            args.add(likePattern(terms.first()))
+            args.add(limit.toString())
+
+            val cursor = database.rawQuery(sql, args.toTypedArray())
             buildList {
                 cursor.use {
                     val idIndex = it.getColumnIndexOrThrow("id")
@@ -122,7 +136,7 @@ class CartridgeManager(private val context: Context) {
                                 content = it.getString(contentIndex),
                                 source = it.getString(sourceIndex),
                                 license = it.getString(licenseIndex),
-                            ),
+                            )
                         )
                     }
                 }
@@ -157,7 +171,42 @@ class CartridgeManager(private val context: Context) {
     }
 
     fun installedIds(): List<String> =
-        cartridgesDirectory.listFiles()?.filter { it.isDirectory }?.map { it.name } ?: emptyList()
+        cartridgesDirectory.listFiles()?.filter { it.isDirectory && !it.name.startsWith("tmp_") }?.map { it.name } ?: emptyList()
+
+    private fun validateKnowledgeDatabase(file: File) {
+        val database = SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
+        try {
+            database.rawQuery("SELECT id, title, content, source, license FROM knowledge LIMIT 0", null).use { }
+        } finally {
+            database.close()
+        }
+    }
+
+    private fun makeSearchTerms(query: String): List<String> {
+        val normalized = query.trim()
+        if (normalized.isEmpty()) return emptyList()
+
+        val terms = linkedSetOf<String>()
+        val tokens = normalized.split(Regex("\\s+")).filter { it.isNotBlank() }
+        for (token in tokens) {
+            val isCjk = token.any { char ->
+                char in '\u3040'..'\u30ff' || char in '\u3400'..'\u9fff'
+            }
+            if (isCjk && token.length > 2) {
+                for (index in 0 until token.length - 1) {
+                    terms.add(token.substring(index, index + 2))
+                    if (terms.size >= 12) return terms.toList()
+                }
+            } else {
+                terms.add(token)
+                if (terms.size >= 12) return terms.toList()
+            }
+        }
+        return terms.toList()
+    }
+
+    private fun likePattern(term: String): String =
+        "%" + term.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
 
     private fun parseManifest(json: JSONObject): CartridgeManifest {
         return CartridgeManifest(
@@ -208,6 +257,7 @@ class CartridgeManager(private val context: Context) {
 
                 if (zipEntry.isDirectory) {
                     output.mkdirs()
+                    input.closeEntry()
                     continue
                 }
 

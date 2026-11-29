@@ -211,72 +211,66 @@ class OpusTranslator(modelDir: File) : AutoCloseable {
                 if (fieldNum == 1 && wireType == 2) {
                     val len = readVarint(stream).toInt()
                     val pieceBytes = ByteArray(len)
-                    stream.read(pieceBytes)
-                    parseSentencePiece(pieceBytes)
-                } else {
-                    skipField(stream, wireType)
-                }
-            }
-        }
+package com.pocketcartridge
 
-        private fun parseSentencePiece(bytes: ByteArray) {
-            val stream = ByteArrayInputStream(bytes)
-            var piece = ""
-            var score = 0f
-            var type = 1
-            while (stream.available() > 0) {
-                val tag = readVarint(stream).toInt()
-                val fieldNum = tag ushr 3
-                val wireType = tag and 0x07
-                when {
-                    fieldNum == 1 && wireType == 2 -> {
-                        val len = readVarint(stream).toInt()
-                        val strBytes = ByteArray(len)
-                        stream.read(strBytes)
-                        piece = String(strBytes, Charsets.UTF_8)
-                    }
-                    fieldNum == 2 && wireType == 5 -> {
-                        val b = ByteArray(4)
-                        stream.read(b)
-                        score = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).float
-                    }
-                    fieldNum == 3 && wireType == 0 -> {
-                        type = readVarint(stream).toInt()
-                    }
-                    else -> skipField(stream, wireType)
-                }
-            }
-            if (piece.isNotEmpty() && (type == 1 || type == 4)) {
-                pieceScores.put(piece, score)
-                if (piece.length > maxPieceLen) {
-                    maxPieceLen = piece.length
-                }
-            }
-        }
+import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.Engine
+import com.google.ai.edge.litertlm.EngineConfig
+import java.io.File
 
-        private fun readVarint(stream: ByteArrayInputStream): Long {
-            var result = 0L
-            var shift = 0
-            while (true) {
-                val b = stream.read()
-                if (b == -1) break
-                result = result or ((b and 0x7F).toLong() shl shift)
-                if ((b and 0x80) == 0) break
-                shift += 7
-            }
-            return result
-        }
+/**
+ * 翻訳専用の .litertlm モデルを、メインのGemmaとは別の LiteRT-LM Engine として管理・実行するクラス
+ */
+class LiteRtTranslator(modelFile: File) : AutoCloseable {
 
-        private fun skipField(stream: ByteArrayInputStream, wireType: Int) {
-            when (wireType) {
-                0 -> readVarint(stream)
-                1 -> stream.skip(8L)
-                2 -> {
-                    val len = readVarint(stream)
-                    stream.skip(len)
-                }
-                5 -> stream.skip(4L)
-            }
+    private val engine: Engine = Engine(
+        EngineConfig(
+            modelPath = modelFile.absolutePath,
+            backend = Backend.CPU(),
+            maxNumTokens = 2048
+        )
+    ).apply {
+        initialize()
+    }
+
+    fun toEnglish(japanese: String): String {
+        if (japanese.isBlank()) return japanese
+        val prompt = """
+            Translate the following Japanese text into natural English. Output only the translation without any explanation.
+            
+            Japanese:
+            $japanese
+            
+            English:
+        """.trimIndent()
+        return generateText(prompt)
+    }
+
+    fun toJapanese(english: String): String {
+        if (english.isBlank()) return english
+        val prompt = """
+            以下の英語を自然な日本語に翻訳してください。解説は不要で、翻訳結果のみを出力してください。
+            
+            英語:
+            $english
+            
+            日本語:
+        """.trimIndent()
+        return generateText(prompt)
+    }
+
+    private fun generateText(prompt: String): String {
+        val conversation = engine.createConversation()
+        return try {
+            val response = conversation.sendMessage(prompt)
+            response.toString().trim()
+        } finally {
+            conversation.close()
         }
     }
+
+    override fun close() {
+        engine.close()
+    }
 }
+

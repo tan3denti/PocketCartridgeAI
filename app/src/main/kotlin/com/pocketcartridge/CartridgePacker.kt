@@ -78,14 +78,25 @@ object CartridgePacker {
                 db.close()
             }
 
-            val promptsFile = File(tmpDir, "prompts.json")
+                        val promptsFile = File(tmpDir, "prompts.json")
             val promptsJson = JSONObject().apply {
                 put("code_generation", JSONObject().apply {
                     put(
                         "template",
-                        "以下の参考知識をもとに、実用的なコードを生成してください。\n\nリクエスト:\n{{user_request}}\n\n参考情報:\n{{knowledge}}"
+                        """
+                        以下の参考知識だけを根拠に、ユーザーの質問に自然な文章で直接回答してください。
+                        - コードはユーザーが明示的にコード作成を依頼した場合だけ出力してください。
+                        - 参考知識にない事実は推測せず、分からないと答えてください。
+                        - 参考知識と無関係なプログラムの実装例やスクリプト案は出さないでください。
+
+                        質問:
+                        {{user_request}}
+}
+                        参考知識:
+                        {{knowledge}}
+                        """.trimIndent()
                     )
-                })
+                }}
             }
             promptsFile.writeText(promptsJson.toString(2), Charsets.UTF_8)
 

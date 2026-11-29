@@ -49,6 +49,7 @@ private fun GemmaChatScreen() {
     var engine by remember { mutableStateOf<Engine?>(null) }
     var translator by remember { mutableStateOf<LiteRtTranslator?>(null) }
     var statusText by remember { mutableStateOf("未起動：Gemmaモデルを選択してください（翻訳モデルは任意）") }
+    var cartridgeFeedback by remember { mutableStateOf("フォルダーから作成するか、.pcartファイルを追加できます。") }
     var inputText by remember { mutableStateOf("") }
     var isBusy by remember { mutableStateOf(false) }
     var filesChanged by remember { mutableIntStateOf(0) }
@@ -168,60 +169,69 @@ private fun GemmaChatScreen() {
     }
 
     val folderPackPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        if (uri == null) {
+            cartridgeFeedback = "フォルダー選択がキャンセルされました。"
+            return@rememberLauncherForActivityResult
+        }
         scope.launch {
             isBusy = true
+            cartridgeFeedback = "選択したフォルダーを読み込んでいます..."
             try {
-                statusText = "フォルダーからカートリッジを作成中..."
                 val result = withContext(Dispatchers.IO) { CartridgePacker.packFromTreeUri(context, uri) }
+                cartridgeFeedback = "${result.fileCount}個を読み込みました。カートリッジへ追加中..."
                 val installed = withContext(Dispatchers.IO) {
                     result.pcartFile.inputStream().use { cartridgeManager.install(it) }
                 }
                 when (installed) {
                     is CartridgeResult.Success -> {
                         refreshCartridges(installed.cartridge.manifest.cartridgeId)
-                        statusText = "カートリッジ作成・追加完了: ${result.cartridgeName} (${result.fileCount}件)"
+                        val count = installedCartridges.size
+                        cartridgeFeedback = "追加しました: ${installed.cartridge.manifest.name}（${result.fileCount}ファイル、合計${count}個）"
+                        statusText = "カートリッジ作成・追加完了"
                     }
-                    is CartridgeResult.Failure -> statusText = "カートリッジ追加失敗: ${installed.message}"
+                    is CartridgeResult.Failure -> {
+                        cartridgeFeedback = "追加できませんでした: ${installed.message}"
+                        statusText = cartridgeFeedback
+                    }
                 }
             } catch (e: Exception) {
-                statusText = "カートリッジ作成エラー: ${e.message}"
+                cartridgeFeedback = "作成に失敗しました: ${e.javaClass.simpleName}: ${e.message ?: "詳細なし"}"
+                statusText = cartridgeFeedback
             } finally {
                 isBusy = false
             }
         }
     }
 
-    val cartridgePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+    // 一度に1つずつ選べるようにし、Android標準のDocumentsUIとの相性を優先する。
+    val cartridgePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri == null) {
+            cartridgeFeedback = ".pcartの選択がキャンセルされました。"
+            return@rememberLauncherForActivityResult
+        }
         scope.launch {
             isBusy = true
-            var imported = 0
-            var lastError: String? = null
-            var lastId: String? = null
+            cartridgeFeedback = "選択したカートリッジを読み込んでいます..."
             try {
-                withContext(Dispatchers.IO) {
-                    uris.forEach { uri ->
-                        val input = context.contentResolver.openInputStream(uri)
-                        if (input == null) {
-                            lastError = "ファイルを開けません"
-                        } else {
-                            input.use {
-                                when (val result = cartridgeManager.install(it)) {
-                                    is CartridgeResult.Success -> {
-                                        imported++
-                                        lastId = result.cartridge.manifest.cartridgeId
-                                    }
-                                    is CartridgeResult.Failure -> lastError = result.message
-                                }
-                            }
-                        }
+                val result = withContext(Dispatchers.IO) {
+                    val input = context.contentResolver.openInputStream(uri)
+                        ?: error("選択したファイルを開けません")
+                    input.use { cartridgeManager.install(it) }
+                }
+                when (result) {
+                    is CartridgeResult.Success -> {
+                        refreshCartridges(result.cartridge.manifest.cartridgeId)
+                        cartridgeFeedback = "追加しました: ${result.cartridge.manifest.name}（合計${installedCartridges.size}個）"
+                        statusText = "カートリッジを追加しました"
+                    }
+                    is CartridgeResult.Failure -> {
+                        cartridgeFeedback = "追加できませんでした: ${result.message}"
+                        statusText = cartridgeFeedback
                     }
                 }
-                refreshCartridges(lastId)
-                statusText = if (imported > 0) "${imported}個のカートリッジを追加しました" else "追加失敗: ${lastError ?: "不明なエラー"}"
             } catch (e: Exception) {
-                statusText = "カートリッジ読込エラー: ${e.message}"
+                cartridgeFeedback = "読み込みに失敗しました: ${e.javaClass.simpleName}: ${e.message ?: "詳細なし"}"
+                statusText = cartridgeFeedback
             } finally {
                 isBusy = false
             }
@@ -237,15 +247,23 @@ private fun GemmaChatScreen() {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             enabled = !isBusy,
-                            onClick = { folderPackPicker.launch(null) },
+                            onClick = {
+                                cartridgeFeedback = "フォルダー選択画面を開いています..."
+                                folderPackPicker.launch(null)
+                            },
                             modifier = Modifier.weight(1f)
                         ) { Text("フォルダーから作成") }
                         OutlinedButton(
                             enabled = !isBusy,
-                            onClick = { cartridgePicker.launch(arrayOf("*/*")) },
+                            onClick = {
+                                cartridgeFeedback = ".pcartファイルを選択してください。"
+                                cartridgePicker.launch(arrayOf("*/*"))
+                            },
                             modifier = Modifier.weight(1f)
                         ) { Text(".pcartを追加") }
                     }
+                    Text(cartridgeFeedback, style = MaterialTheme.typography.bodySmall)
+                    if (isBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
                     HorizontalDivider()
                     if (installedCartridges.isEmpty()) {
                         Text("カートリッジはまだありません。")
@@ -381,10 +399,9 @@ private fun GemmaChatScreen() {
                                     var prompt = if (activeCarts.isEmpty()) {
                                         userMessage
                                     } else {
-                                        val manager = cartridgeManager
                                         activeCarts.joinToString("\n\n") { cartridge ->
-                                            val entries = manager.searchKnowledge(cartridge, userMessage)
-                                            manager.buildPrompt(cartridge, userMessage, entries)
+                                            val entries = cartridgeManager.searchKnowledge(cartridge, userMessage)
+                                            cartridgeManager.buildPrompt(cartridge, userMessage, entries)
                                         }
                                     }
                                     if (translate) prompt = activeTranslator!!.toEnglish(prompt)

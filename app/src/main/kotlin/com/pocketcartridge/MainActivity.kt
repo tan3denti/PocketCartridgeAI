@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -44,14 +45,47 @@ private fun GemmaChatScreen() {
 
     val internalModelFile = remember { File(context.filesDir, "gemma-4-E2B-it.litertlm") }
     val opusDir = remember { File(context.filesDir, "opus").apply { mkdirs() } }
+    val cartridgeManager = remember { CartridgeManager(context) }
 
     var engine by remember { mutableStateOf<Engine?>(null) }
     var translator by remember { mutableStateOf<OpusTranslator?>(null) }
-    var statusText by remember { mutableStateOf("未起動：翻訳ZIPとGemmaモデルを選択してください") }
+    var statusText by remember { mutableStateOf("未起動：Gemmaモデル（＋任意でOPUS翻訳・カートリッジ）を選択してください") }
     var inputText by remember { mutableStateOf("") }
     var isBusy by remember { mutableStateOf(false) }
     var readyTrigger by remember { mutableIntStateOf(0) }
+    var useOpusTranslation by remember { mutableStateOf(false) } // デフォルトはGemma日本語直結（切り替え可）
+    var showCartridgeDialog by remember { mutableStateOf(false) }
+
     val messages = remember { mutableStateListOf<ChatMessage>() }
+    val installedCartridges = remember { mutableStateListOf<Cartridge>() }
+    val activeCartridgeIds = remember { mutableStateListOf<String>() }
+
+    // インストール済みカートリッジの再読み込み関数
+    fun refreshCartridges(autoSelectNewId: String? = null) {
+        val ids = cartridgeManager.installedIds()
+        val loaded = mutableListOf<Cartridge>()
+        for (id in ids) {
+            val res = cartridgeManager.loadInstalled(id)
+            if (res is CartridgeResult.Success) {
+                loaded.add(res.cartridge)
+            }
+        }
+        installedCartridges.clear()
+        installedCartridges.addAll(loaded)
+        // 削除されたIDを有効リストから除外
+        activeCartridgeIds.retainAll(loaded.map { it.manifest.cartridgeId }.toSet())
+        if (autoSelectNewId != null && !activeCartridgeIds.contains(autoSelectNewId)) {
+            activeCartridgeIds.add(autoSelectNewId)
+        }
+    }
+
+    // 起動時に既存のカートリッジを自動読み込み
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            // 起動時はインストール済みを読み込む
+        }
+        refreshCartridges()
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -87,17 +121,14 @@ private fun GemmaChatScreen() {
             statusText = "Gemma 4 モデルが未選択です"
             return
         }
-        if (!isOpusReady()) {
-            statusText = "OPUS-MT 翻訳モデルが不足しています"
-            return
-        }
-        try {
-            statusText = "OPUS-MT 翻訳エンジンを読み込み中..."
-            val op = withContext(Dispatchers.IO) { OpusTranslator(opusDir) }
-            translator = op
-        } catch (e: Exception) {
-            statusText = "OPUS初期化エラー: ${e.javaClass.simpleName}: ${e.message}"
-            return
+        if (isOpusReady()) {
+            try {
+                statusText = "OPUS-MT 翻訳エンジンを読み込み中..."
+                val op = withContext(Dispatchers.IO) { OpusTranslator(opusDir) }
+                translator = op
+            } catch (e: Exception) {
+                statusText = "OPUS初期化エラー（直結モードで続行）: ${e.message}"
+            }
         }
 
         try {
@@ -111,9 +142,79 @@ private fun GemmaChatScreen() {
                     )
                 ).apply { initialize() }
             }
-            statusText = "待機中（OPUS-MT 翻訳 ＋ Gemma 4 E2B）"
+            statusText = "待機中（Gemma 4 E2B 準備完了）"
         } catch (e: Exception) {
-            statusText = "Gemma初期化エラー: ${e.javaClass.simpleName}: ${e.message}"
+            statusText = "Gemma初期化エラー: ${e.javaClass.simpleName}:${e.message}"
+        }
+    }
+
+    // 1. フォルダを選択して .pcart を作成＆即インストール（SAF）
+    val folderPackPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            isBusy = true
+            try {
+                statusText = "フォルダからカートリッジを生成中..."
+                val packResult = withContext(Dispatchers.IO) {
+                    CartridgePacker.packFromTreeUri(context, uri)
+                }
+                statusText = "カートリッジをインストール中..."
+                val installResult = withContext(Dispatchers.IO) {
+                    packResult.pcartFile.inputStream().use { cartridgeManager.install(it) }
+                }
+                when (installResult) {
+                    is CartridgeResult.Success -> {
+                        val newId = installResult.cartridge.manifest.cartridgeId
+                        refreshCartridges(autoSelectNewId = newId)
+                        statusText = "作成＆追加完了: ${installResult.cartridge.manifest.name} (${packResult.fileCount}件)"
+                    }
+                    is CartridgeResult.Failure -> {
+                        statusText = "インストール失敗: ${installResult.message}"
+                    }
+                }
+            } catch (e: Exception) {
+                statusText = "カートリッジ作成エラー: ${e.message}"
+            } finally {
+                isBusy = false
+            }
+        }
+    }
+
+    // 2. 既存の .pcart ファイルを複数同時インポート
+    val pcartMultiPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            isBusy = true
+            var successCount = 0
+            var lastId: String? = null
+            var lastError: String? = null
+            try {
+                withContext(Dispatchers.IO) {
+                    for (uri in uris) {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            when (val res = cartridgeManager.install(input)) {
+                                is CartridgeResult.Success -> {
+                                    successCount++
+                                    lastId = res.cartridge.manifest.cartridgeId
+                                }
+                                is CartridgeResult.Failure -> {
+                                    lastError = res.message
+                                }
+                            }
+                        }
+                    }
+                }
+                refreshCartridges(autoSelectNewId = lastId)
+                statusText = if (successCount > 0) {
+                    "${successCount}個のカートリッジを追加しました"
+                } else {
+                    "追加失敗: ${lastError ?: "不明なエラー"}"
+                }
+            } catch (e: Exception) {
+                statusText = "読込エラー: ${e.message}"
+            } finally {
+                isBusy = false
+            }
         }
     }
 
@@ -130,11 +231,11 @@ private fun GemmaChatScreen() {
                 }
                 readyTrigger++
                 statusText = "Gemma 4 モデル保存完了"
-                if (isOpusReady()) initAll()
+                initAll()
             } catch (e: Exception) {
                 if (internalModelFile.exists()) internalModelFile.delete()
                 readyTrigger++
-                statusText = "Gemma読込エラー: ${e.javaClass.simpleName}: ${e.message}"
+                statusText = "Gemma読込エラー: ${e.javaClass.simpleName}:${e.message}"
             } finally {
                 isBusy = false
             }
@@ -145,7 +246,6 @@ private fun GemmaChatScreen() {
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             isBusy = true
-            var unzipSuccess = false
             try {
                 statusText = "OPUS-MT ZIPを解凍中..."
                 withContext(Dispatchers.IO) {
@@ -167,51 +267,154 @@ private fun GemmaChatScreen() {
                     }
                 }
                 readyTrigger++
-                unzipSuccess = true
                 statusText = "OPUS-MT 翻訳モデル展開完了"
+                if (isGemmaReady() && engine == null) initAll()
             } catch (e: Exception) {
                 opusDir.listFiles()?.forEach { it.delete() }
                 readyTrigger++
-                statusText = "ZIP展開エラー: ${e.javaClass.simpleName}: ${e.message}"
+                statusText = "ZIP展開エラー: ${e.javaClass.simpleName}:${e.message}"
+            } finally {
+                isBusy = false
             }
-
-            if (unzipSuccess && isGemmaReady()) {
-                initAll()
-            }
-            isBusy = false
         }
     }
 
+    // カートリッジ管理ダイアログ（起動前でもチャット中でも開ける）
+    if (showCartridgeDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isBusy) showCartridgeDialog = false },
+            title = { Text("知識カートリッジ管理 (${activeCartridgeIds.size}/${installedCartridges.size} 有効)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            enabled = !isBusy,
+                            onClick = { folderPackPicker.launch(null) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("📁 フォルダから作成") }
+                        OutlinedButton(
+                            enabled = !isBusy,
+                            onClick = { pcartMultiPicker.launch(arrayOf("/")) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("📥 .pcart複数追加") }
+                    }
+                    HorizontalDivider()
+                    if (installedCartridges.isEmpty()) {
+                        Text(
+                            "カートリッジがまだありません。上のボタンからフォルダを選ぶか .pcart を追加してください。",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    } else {
+                        LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
+                            items(installedCartridges, key = { it.manifest.cartridgeId }) { cart ->
+                                val id = cart.manifest.cartridgeId
+                                val checked = activeCartridgeIds.contains(id)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            if (checked) activeCartridgeIds.remove(id) else activeCartridgeIds.add(id)
+                                        }
+                                        .padding(vertical = 4.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = { isChecked ->
+                                            if (isChecked) {
+                                                if (!activeCartridgeIds.contains(id)) activeCartridgeIds.add(id)
+                                            } else {
+                                                activeCartridgeIds.remove(id)
+                                            }
+                                        }
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(cart.manifest.name, style = MaterialTheme.typography.bodyMedium)
+                                        Text(id, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    TextButton(
+                                        enabled = !isBusy,
+                                        onClick = {
+                                            cartridgeManager.delete(id)
+                                            refreshCartridges()
+                                        }
+                                    ) { Text("削除", color = MaterialTheme.colorScheme.error) }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !isBusy, onClick = { showCartridgeDialog = false }) { Text("閉じる") }
+            }
+        )
+    }
+
     Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-        Text("PocketCartridgeAI1", style = MaterialTheme.typography.titleMedium)
-        Text(statusText, style = MaterialTheme.typography.bodySmall)
+        // ヘッダーバー（タイトル ＋ カートリッジボタン ＋ 翻訳モード切替）
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("PocketCartridgeAI1", style = MaterialTheme.typography.titleMedium)
+                Text(statusText, style = MaterialTheme.typography.bodySmall)
+            }
+            if (translator != null) {
+                FilterChip(
+                    selected = useOpusTranslation,
+                    onClick = { useOpusTranslation = !useOpusTranslation },
+                    label = { Text(if (useOpusTranslation) "OPUS翻訳" else "日本語直結") }
+                )
+                Spacer(Modifier.width(6.dp))
+            }
+            FilledTonalButton(
+                enabled = !isBusy,
+                onClick = { showCartridgeDialog = true }
+            ) {
+                Text("📦 カートリッジ (${activeCartridgeIds.size})")
+            }
+        }
+
         if (isBusy) {
             Spacer(Modifier.height(4.dp))
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
+
         Spacer(Modifier.height(8.dp))
 
-        if (engine == null || translator == null) {
+        if (engine == null) {
+            // 起動前のセットアップ画面（ここでもカートリッジ事前読み込み可能）
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(enabled = !isBusy, onClick = { opusZipPicker.launch(arrayOf("*/*")) }) {
-                        Text(if (isOpusReady()) "OPUS翻訳ZIP (済)" else "1. OPUS翻訳ZIPを選択")
+                    OutlinedButton(enabled = !isBusy, onClick = { gemmaPicker.launch(arrayOf("/")) }) {
+                        Text(if (isGemmaReady()) "Gemmaモデル (済)" else "1. Gemmaモデルを選択")
                     }
-                    OutlinedButton(enabled = !isBusy, onClick = { gemmaPicker.launch(arrayOf("*/*")) }) {
-                        Text(if (isGemmaReady()) "Gemmaモデル (済)" else "2. Gemmaモデルを選択")
+                    OutlinedButton(enabled = !isBusy, onClick = { opusZipPicker.launch(arrayOf("/")) }) {
+                        Text(if (isOpusReady()) "OPUS翻訳ZIP (済)" else "2. OPUS翻訳ZIP (任意)")
                     }
                 }
-                if (isOpusReady() && isGemmaReady()) {
-                    Button(enabled = !isBusy, onClick = {
-                        scope.launch {
-                            isBusy = true
-                            initAll()
-                            isBusy = false
-                        }
-                    }) { Text("保存済みモデルで起動") }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(enabled = !isBusy, onClick = { showCartridgeDialog = true }) {
+                        Text("3. カートリッジ事前準備 (${installedCartridges.size}個保存済)")
+                    }
+                    if (isGemmaReady()) {
+                        Button(
+                            enabled = !isBusy,
+                            onClick = {
+                                scope.launch {
+                                    isBusy = true
+                                    initAll()
+                                    isBusy = false
+                                }
+                            }
+                        ) { Text("保存済みモデルで起動") }
+                    }
                 }
             }
         } else {
+            // チャット画面
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -225,7 +428,11 @@ private fun GemmaChatScreen() {
                     ) {
                         Column(Modifier.padding(10.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(if (msg.isUser) "あなた" else "Gemma 4", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                                Text(
+                                    if (msg.isUser) "あなた" else "Gemma 4",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.weight(1f)
+                                )
                                 TextButton(onClick = { clipboard.setText(AnnotatedString(msg.text)) }) { Text("コピー") }
                             }
                             SelectionContainer { Text(msg.text) }
@@ -239,7 +446,12 @@ private fun GemmaChatScreen() {
                     value = inputText,
                     onValueChange = { inputText = it },
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text("メッセージを入力...") },
+                    placeholder = {
+                        Text(
+                            if (activeCartridgeIds.isEmpty()) "メッセージを入力..."
+                            else "有効カートリッジ ${activeCartridgeIds.size}個を参照して質問..."
+                        )
+                    },
                     enabled = !isBusy
                 )
                 Spacer(Modifier.width(8.dp))
@@ -248,48 +460,4 @@ private fun GemmaChatScreen() {
                     onClick = {
                         val userMsg = inputText
                         inputText = ""
-                        messages.add(ChatMessage(true, userMsg))
-                        scope.launch {
-                            isBusy = true
-                            try {
-                                statusText = "OPUS-MT で英語に翻訳中..."
-                                val enPrompt = withContext(Dispatchers.IO) { translator!!.toEnglish(userMsg) }
-                                statusText = "Gemma 4 思考・生成中... (英訳: " + enPrompt + ")"
-                                val promptToSend = enPrompt.ifBlank { userMsg }
-                                val enRes = withContext(Dispatchers.IO) {
-                                    val conv = engine!!.createConversation(ConversationConfig())
-                                    try {
-                                        val msgObj = conv.sendMessage(promptToSend)
-                                        msgObj.toString()
-                                    } finally {
-                                        conv.close()
-                                    }
-                                }
-                                statusText = "OPUS-MT で日本語に翻訳中..."
-                                val jaRes = withContext(Dispatchers.IO) { translateKeepingCode(translator!!, enRes) }
-                                val displayText = jaRes.ifBlank {
-                                    "（空の応答）\n[英訳入力]: " + enPrompt + "\n[Gemma生出力]: " + enRes
-                                }
-                                messages.add(ChatMessage(false, displayText))
-                                statusText = "待機中"
-                            } catch (e: Exception) {
-                                messages.add(ChatMessage(false, "エラー: " + e.javaClass.simpleName + ": " + e.message))
-                                statusText = "エラー発生"
-                            } finally {
-                                isBusy = false
-                            }
-                        }
-                    }
-                ) { Text("送信") }
-            }
-        }
-    }
-}
-
-private suspend fun translateKeepingCode(translator: OpusTranslator, text: String): String {
-    val fence = "```"
-    return text.split(fence).mapIndexed { index, part ->
-        if (index % 2 == 1) fence + part + fence
-        else if (part.isBlank()) part else translator.toJapanese(part)
-    }.joinToString("")
-}
+                        messages.ad

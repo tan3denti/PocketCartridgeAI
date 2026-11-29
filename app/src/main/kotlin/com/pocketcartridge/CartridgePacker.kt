@@ -20,9 +20,6 @@ object CartridgePacker {
         val cartridgeName: String
     )
 
-    /**
-     * SAF (OpenDocumentTree) で選択されたフォルダの Uri から .pcart を生成する
-     */
     fun packFromTreeUri(
         context: Context,
         treeUri: Uri,
@@ -35,31 +32,64 @@ object CartridgePacker {
         val cartridgeName = customName?.takeIf { it.isNotBlank() } ?: folderName
 
         // 1. フォルダ内のテキストファイルを再帰的に収集
-        val items = mutableListOf<Triple<String, String, String>>() // (title, tags, content)
+        val items = mutableListOf<Triple<String, String, String>>() // (title, relPath, content)
         collectFilesRecursively(context, rootDoc, "", items)
 
         if (items.isEmpty()) {
             throw IllegalStateException("フォルダ内に読み込めるテキストファイルが見つかりません。")
         }
 
-        // 作業用一時ディレクトリ
-        val tmpDir = File(context.cacheDir, "tmp_pack_${System.currentTimeMillis()}")
-        tmpDir.mkdirs()
+        val tmpDir = File(context.cacheDir, "tmp_pack_${System.currentTimeMillis()}").apply { mkdirs() }
 
         try {
-            // 2. SQLite FTS5 (knowledge.db) の生成
+            // 2. CartridgeManager.kt 完全準拠の SQLite (knowledge + knowledge_fts) を生成
             val dbFile = File(tmpDir, "knowledge.db")
             val db = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
-            db.execSQL("CREATE VIRTUAL TABLE docs USING fts5(title, tags, content, tokenize='unicode61');")
+            db.execSQL(
+                """
+                CREATE TABLE knowledge (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    license TEXT NOT NULL
+                );
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE VIRTUAL TABLE knowledge_fts USING fts5(
+                    title,
+                    content,
+                    content='knowledge',
+                    content_rowid='id',
+                    tokenize='unicode61'
+                );
+                """.trimIndent()
+            )
+
             db.beginTransaction()
             try {
-                val stmt = db.compileStatement("INSERT INTO docs (title, tags, content) VALUES (?, ?, ?);")
-                for ((title, tags, content) in items) {
-                    stmt.clearBindings()
-                    stmt.bindString(1, title)
-                    stmt.bindString(2, tags)
-                    stmt.bindString(3, content)
-                    stmt.executeInsert()
+                val insertKnowledge = db.compileStatement(
+                    "INSERT INTO knowledge (title, content, source, license) VALUES (?, ?, ?, ?);"
+                )
+                val insertFts = db.compileStatement(
+                    "INSERT INTO knowledge_fts (rowid, title, content) VALUES (?, ?, ?);"
+                )
+
+                for ((title, relPath, content) in items) {
+                    insertKnowledge.clearBindings()
+                    insertKnowledge.bindString(1, title)
+                    insertKnowledge.bindString(2, content)
+                    insertKnowledge.bindString(3, relPath)
+                    insertKnowledge.bindString(4, "Local User Knowledge")
+                    val rowId = insertKnowledge.executeInsert()
+
+                    insertFts.clearBindings()
+                    insertFts.bindLong(1, rowId)
+                    insertFts.bindString(2, title)
+                    insertFts.bindString(3, content)
+                    insertFts.executeInsert()
                 }
                 db.setTransactionSuccessful()
             } finally {
@@ -67,16 +97,19 @@ object CartridgePacker {
                 db.close()
             }
 
-            // 3. prompts.json の生成
+            // 3. CartridgeManager.kt 完全準拠の prompts.json を生成
             val promptsFile = File(tmpDir, "prompts.json")
             val promptsJson = JSONObject().apply {
-                put("summarize", "作りたいコードやアプリの要件を箇条書き3行以内で整理してください。")
-                put("generate", "以下の参考知識をもとに、実用的なコードを書いてください。\n参考知識:\n{rag_context}")
-                put("explain", "コードの構造と仕組みを初心者向けに分かりやすく解説してください。")
+                put("code_generation", JSONObject().apply {
+                    put(
+                        "template",
+                        "以下の参考知識をもとに、実用的なコードを生成してください。\n\nリクエスト:\n{{user_request}}\n\n参考情報:\n{{knowledge}}"
+                    )
+                })
             }
             promptsFile.writeText(promptsJson.toString(2), Charsets.UTF_8)
 
-            // 4. manifest.json の生成（SHA-256計算付き）
+            // 4. CartridgeManager.kt 完全準拠の manifest.json を生成
             val slug = cartridgeName.replace(Regex("[^a-zA-Z0-9]+"), "-")
                 .trim('-')
                 .lowercase()
@@ -84,19 +117,15 @@ object CartridgePacker {
 
             val manifestFile = File(tmpDir, "manifest.json")
             val manifestJson = JSONObject().apply {
-                put("id", "cartridge.$slug.v1")
+                put("cartridge_id", "cartridge.$slug.v1")
                 put("name", cartridgeName)
                 put("version", "1.0.0")
-                put("compatibleBaseModels", JSONArray().put("gemma-4-e2b-it"))
-                put("files", JSONObject().apply {
-                    put("prompts", JSONObject().apply {
-                        put("path", "prompts.json")
-                        put("sha256", sha256(promptsFile))
-                    })
-                    put("ragIndex", JSONObject().apply {
-                        put("path", "knowledge.db")
-                        put("sha256", sha256(dbFile))
-                    })
+                put("compatible_base_models", JSONArray().put("gemma-4-e2b-it"))
+                put("languages", JSONArray().put("ja").put("en"))
+                put("frameworks", JSONArray().put("general"))
+                put("hashes", JSONObject().apply {
+                    put("prompts", sha256(promptsFile))
+                    put("knowledge_db", sha256(dbFile))
                 })
             }
             manifestFile.writeText(manifestJson.toString(2), Charsets.UTF_8)
@@ -139,7 +168,6 @@ object CartridgePacker {
             if (child.isDirectory) {
                 collectFilesRecursively(context, child, relPath, out)
             } else if (child.isFile) {
-                // バイナリ除外（サイズ上限1MB、テキスト系のみ）
                 if (child.length() in 1..1_048_576) {
                     val text = context.contentResolver.openInputStream(child.uri)
                         ?.bufferedReader(Charsets.UTF_8)

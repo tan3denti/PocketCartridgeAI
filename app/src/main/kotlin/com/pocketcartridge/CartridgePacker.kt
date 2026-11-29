@@ -41,7 +41,6 @@ object CartridgePacker {
         val tmpDir = File(context.cacheDir, "tmp_pack_${System.currentTimeMillis()}").apply { mkdirs() }
 
         try {
-            // FTS5を使わず、Android標準SQLiteだけで動く通常テーブルを作成する。
             val dbFile = File(tmpDir, "knowledge.db")
             val db = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
             try {
@@ -78,25 +77,24 @@ object CartridgePacker {
                 db.close()
             }
 
-                        val promptsFile = File(tmpDir, "prompts.json")
+            val templateText = """
+                以下の参考知識だけを根拠に、ユーザーの質問に自然な文章で直接回答してください。
+                - コードはユーザーが明示的にコード作成を依頼した場合だけ出力してください。
+                - 参考知識にない事実は推測せず、分からないと答えてください。
+                - 参考知識と無関係なプログラムの実装例やスクリプト案は出さないでください。
+
+                質問:
+                {{user_request}}
+
+                参考知識:
+                {{knowledge}}
+            """.trimIndent()
+
+            val promptsFile = File(tmpDir, "prompts.json")
             val promptsJson = JSONObject().apply {
                 put("code_generation", JSONObject().apply {
-                    put(
-                        "template",
-                        """
-                        以下の参考知識だけを根拠に、ユーザーの質問に自然な文章で直接回答してください。
-                        - コードはユーザーが明示的にコード作成を依頼した場合だけ出力してください。
-                        - 参考知識にない事実は推測せず、分からないと答えてください。
-                        - 参考知識と無関係なプログラムの実装例やスクリプト案は出さないでください。
-
-                        質問:
-                        {{user_request}}
-}
-                        参考知識:
-                        {{knowledge}}
-                        """.trimIndent()
-                    )
-                }}
+                    put("template", templateText)
+                })
             }
             promptsFile.writeText(promptsJson.toString(2), Charsets.UTF_8)
 
@@ -183,3 +181,4 @@ object CartridgePacker {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 }
+

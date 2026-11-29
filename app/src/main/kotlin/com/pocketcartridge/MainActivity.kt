@@ -19,14 +19,14 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
-import com.google.ai.edge.litertlm.*
+import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.Engine
+import com.google.ai.edge.litertlm.EngineConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.util.zip.ZipInputStream
 
 data class ChatMessage(val isUser: Boolean, val text: String)
 
@@ -43,24 +43,24 @@ private fun GemmaChatScreen() {
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
 
+    // メインモデルと翻訳専用モデルを単体ファイルとして管理
     val internalModelFile = remember { File(context.filesDir, "gemma-4-E2B-it.litertlm") }
-    val opusDir = remember { File(context.filesDir, "opus").apply { mkdirs() } }
+    val internalTranslatorFile = remember { File(context.filesDir, "translator.litertlm") }
     val cartridgeManager = remember { CartridgeManager(context) }
 
     var engine by remember { mutableStateOf<Engine?>(null) }
-    var translator by remember { mutableStateOf<OpusTranslator?>(null) }
-    var statusText by remember { mutableStateOf("未起動：Gemmaモデル（＋任意でOPUS翻訳・カートリッジ）を選択してください") }
+    var translator by remember { mutableStateOf<LiteRtTranslator?>(null) }
+    var statusText by remember { mutableStateOf("未起動：Gemmaモデル（＋任意で翻訳モデル・カートリッジ）を選択してください") }
     var inputText by remember { mutableStateOf("") }
     var isBusy by remember { mutableStateOf(false) }
     var readyTrigger by remember { mutableIntStateOf(0) }
-    var useOpusTranslation by remember { mutableStateOf(false) } // デフォルトはGemma日本語直結（切り替え可）
+    var useTranslation by remember { mutableStateOf(false) }
     var showCartridgeDialog by remember { mutableStateOf(false) }
 
     val messages = remember { mutableStateListOf<ChatMessage>() }
     val installedCartridges = remember { mutableStateListOf<Cartridge>() }
     val activeCartridgeIds = remember { mutableStateListOf<String>() }
 
-    // インストール済みカートリッジの再読み込み関数
     fun refreshCartridges(autoSelectNewId: String? = null) {
         val ids = cartridgeManager.installedIds()
         val loaded = mutableListOf<Cartridge>()
@@ -72,18 +72,13 @@ private fun GemmaChatScreen() {
         }
         installedCartridges.clear()
         installedCartridges.addAll(loaded)
-        // 削除されたIDを有効リストから除外
         activeCartridgeIds.retainAll(loaded.map { it.manifest.cartridgeId }.toSet())
         if (autoSelectNewId != null && !activeCartridgeIds.contains(autoSelectNewId)) {
             activeCartridgeIds.add(autoSelectNewId)
         }
     }
 
-    // 起動時に既存のカートリッジを自動読み込み
     LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) {
-            // 起動時はインストール済みを読み込む
-        }
         refreshCartridges()
     }
 
@@ -94,20 +89,10 @@ private fun GemmaChatScreen() {
         }
     }
 
-    val requiredOpusFiles = remember {
-        listOf(
-            "ja_en_encoder.onnx", "ja_en_decoder.onnx", "ja_en_source.spm", "ja_en_target.spm", "ja_en_vocab.json",
-            "en_ja_encoder.onnx", "en_ja_decoder.onnx", "en_ja_source.spm", "en_ja_target.spm", "en_ja_vocab.json"
-        )
-    }
-
-    fun isOpusReady(): Boolean {
+    fun isTranslatorReady(): Boolean {
         @Suppress("UNUSED_EXPRESSION")
         readyTrigger
-        return requiredOpusFiles.all { name ->
-            val f = File(opusDir, name)
-            f.exists() && f.length() > 0L
-        }
+        return internalTranslatorFile.exists() && internalTranslatorFile.length() > 0L
     }
 
     fun isGemmaReady(): Boolean {
@@ -116,23 +101,41 @@ private fun GemmaChatScreen() {
         return internalModelFile.exists() && internalModelFile.length() > 0L
     }
 
+    // 翻訳専用 LiteRT-LM Engine の初期化
+    suspend fun initTranslatorOnly() {
+        if (!isTranslatorReady()) return
+        try {
+            statusText = "翻訳用 LiteRT-LM エンジンを読み込み中..."
+            translator?.close()
+            translator = withContext(Dispatchers.IO) {
+                LiteRtTranslator(internalTranslatorFile)
+            }
+            useTranslation = true
+            statusText = if (engine != null) {
+                "待機中（メイン＋翻訳エンジン準備完了）"
+            } else {
+                "翻訳エンジン準備完了（メインモデルを選択してください）"
+            }
+        } catch (e: Exception) {
+            translator = null
+            useTranslation = false
+            statusText = "翻訳エンジン初期化エラー: ${e.javaClass.simpleName}:${e.message}"
+        }
+    }
+
+    // メイン推論用 LiteRT-LM Engine の初期化
     suspend fun initAll() {
         if (!isGemmaReady()) {
             statusText = "Gemma 4 モデルが未選択です"
             return
         }
-        if (isOpusReady()) {
-            try {
-                statusText = "OPUS-MT 翻訳エンジンを読み込み中..."
-                val op = withContext(Dispatchers.IO) { OpusTranslator(opusDir) }
-                translator = op
-            } catch (e: Exception) {
-                statusText = "OPUS初期化エラー（直結モードで続行）: ${e.message}"
-            }
+        if (isTranslatorReady() && translator == null) {
+            initTranslatorOnly()
         }
 
         try {
             statusText = "Gemma 4 E2B 起動中（数秒かかります）..."
+            engine?.close()
             engine = withContext(Dispatchers.IO) {
                 Engine(
                     EngineConfig(
@@ -142,13 +145,17 @@ private fun GemmaChatScreen() {
                     )
                 ).apply { initialize() }
             }
-            statusText = "待機中（Gemma 4 E2B 準備完了）"
+            statusText = if (translator != null) {
+                "待機中（Gemma 4 E2B ＋ 翻訳エンジン 準備完了）"
+            } else {
+                "待機中（Gemma 4 E2B 準備完了）"
+            }
         } catch (e: Exception) {
             statusText = "Gemma初期化エラー: ${e.javaClass.simpleName}:${e.message}"
         }
     }
 
-    // 1. フォルダを選択して .pcart を作成＆即インストール（SAF）
+    // 1. フォルダを選択して .pcart を作成＆即インストール
     val folderPackPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -218,6 +225,7 @@ private fun GemmaChatScreen() {
         }
     }
 
+    // メインの .litertlm ファイル選択
     val gemmaPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -242,44 +250,30 @@ private fun GemmaChatScreen() {
         }
     }
 
-    val opusZipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+    // 翻訳専用の .litertlm ファイル選択（単体ロード）
+    val translatorModelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             isBusy = true
             try {
-                statusText = "OPUS-MT ZIPを解凍中..."
+                statusText = "翻訳用 .litertlm モデルをコピー中..."
                 withContext(Dispatchers.IO) {
-                    opusDir.listFiles()?.forEach { it.delete() }
-                    context.contentResolver.openInputStream(uri)?.use { rawInput ->
-                        ZipInputStream(BufferedInputStream(rawInput)).use { zis ->
-                            var entry = zis.nextEntry
-                            while (entry != null) {
-                                if (!entry.isDirectory) {
-                                    val fileName = File(entry.name).name
-                                    if (fileName.isNotEmpty() && !fileName.startsWith(".")) {
-                                        FileOutputStream(File(opusDir, fileName)).use { out -> zis.copyTo(out) }
-                                    }
-                                }
-                                zis.closeEntry()
-                                entry = zis.nextEntry
-                            }
-                        }
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(internalTranslatorFile).use { output -> input.copyTo(output, 1024 * 1024) }
                     }
                 }
                 readyTrigger++
-                statusText = "OPUS-MT 翻訳モデル展開完了"
-                if (isGemmaReady() && engine == null) initAll()
+                initTranslatorOnly()
             } catch (e: Exception) {
-                opusDir.listFiles()?.forEach { it.delete() }
+                if (internalTranslatorFile.exists()) internalTranslatorFile.delete()
                 readyTrigger++
-                statusText = "ZIP展開エラー: ${e.javaClass.simpleName}:${e.message}"
+                statusText = "翻訳モデル読込エラー: ${e.javaClass.simpleName}:${e.message}"
             } finally {
                 isBusy = false
             }
         }
     }
 
-    // カートリッジ管理ダイアログ（起動前でもチャット中でも開ける）
     if (showCartridgeDialog) {
         AlertDialog(
             onDismissRequest = { if (!isBusy) showCartridgeDialog = false },
@@ -352,7 +346,6 @@ private fun GemmaChatScreen() {
     }
 
     Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-        // ヘッダーバー（タイトル ＋ カートリッジボタン ＋ 翻訳モード切替）
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth()
@@ -363,9 +356,9 @@ private fun GemmaChatScreen() {
             }
             if (translator != null) {
                 FilterChip(
-                    selected = useOpusTranslation,
-                    onClick = { useOpusTranslation = !useOpusTranslation },
-                    label = { Text(if (useOpusTranslation) "OPUS翻訳" else "日本語直結") }
+                    selected = useTranslation,
+                    onClick = { useTranslation = !useTranslation },
+                    label = { Text(if (useTranslation) "日英翻訳ON" else "日本語直結") }
                 )
                 Spacer(Modifier.width(6.dp))
             }
@@ -376,23 +369,19 @@ private fun GemmaChatScreen() {
                 Text("📦 カートリッジ (${activeCartridgeIds.size})")
             }
         }
-
         if (isBusy) {
             Spacer(Modifier.height(4.dp))
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
-
         Spacer(Modifier.height(8.dp))
-
         if (engine == null) {
-            // 起動前のセットアップ画面（ここでもカートリッジ事前読み込み可能）
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(enabled = !isBusy, onClick = { gemmaPicker.launch(arrayOf("/")) }) {
-                        Text(if (isGemmaReady()) "Gemmaモデル (済)" else "1. Gemmaモデルを選択")
+                        Text(if (isGemmaReady()) "Gemmaモデル (済)" else "1. Gemmaモデル (.litertlm)")
                     }
-                    OutlinedButton(enabled = !isBusy, onClick = { opusZipPicker.launch(arrayOf("/")) }) {
-                        Text(if (isOpusReady()) "OPUS翻訳ZIP (済)" else "2. OPUS翻訳ZIP (任意)")
+                    OutlinedButton(enabled = !isBusy, onClick = { translatorModelPicker.launch(arrayOf("/")) }) {
+                        Text(if (isTranslatorReady()) "翻訳モデル (済)" else "2. 翻訳モデル (.litertlm・任意)")
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -414,7 +403,6 @@ private fun GemmaChatScreen() {
                 }
             }
         } else {
-            // チャット画面
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -440,7 +428,6 @@ private fun GemmaChatScreen() {
                     }
                 }
             }
-
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
                 OutlinedTextField(
                     value = inputText,
@@ -460,4 +447,14 @@ private fun GemmaChatScreen() {
                     onClick = {
                         val userMsg = inputText
                         inputText = ""
-                        messages.ad
+                        messages.add(ChatMessage(isUser = true, text = userMsg))
+                        scope.launch {
+                            isBusy = true
+                            try {
+                                val reply = withContext(Dispatchers.IO) {
+                                    val activeCarts = installedCartridges.filter {
+                                        activeCartridgeIds.contains(it.manifest.cartridgeId)
+                                    }
+                                    // 1. 有効なカートリッジから知識を検索してプロンプト構築
+                                    val basePrompt = if (activeCarts.isNotEmpty()) {
+                       

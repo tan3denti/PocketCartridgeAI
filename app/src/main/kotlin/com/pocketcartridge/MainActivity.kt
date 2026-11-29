@@ -161,6 +161,7 @@ private fun GemmaChatScreen() {
                 translatorModelFile.delete()
                 filesChanged++
                 translator = null
+                useTranslation = false
                 statusText = "翻訳モデル読込エラー: ${e.javaClass.simpleName}: ${e.message}"
             } finally {
                 isBusy = false
@@ -203,7 +204,6 @@ private fun GemmaChatScreen() {
         }
     }
 
-    // 一度に1つずつ選べるようにし、Android標準のDocumentsUIとの相性を優先する。
     val cartridgePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) {
             cartridgeFeedback = ".pcartの選択がキャンセルされました。"
@@ -351,6 +351,17 @@ private fun GemmaChatScreen() {
                 }
             }
         } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(
+                    enabled = !isBusy,
+                    onClick = { translatorPicker.launch(arrayOf("*/*")) }
+                ) {
+                    Text(if (translator == null) "翻訳モデルを追加" else "翻訳モデルを変更")
+                }
+            }
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)

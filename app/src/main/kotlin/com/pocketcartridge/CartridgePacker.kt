@@ -17,8 +17,13 @@ object CartridgePacker {
     data class PackResult(
         val pcartFile: File,
         val fileCount: Int,
-        val cartridgeName: String
+        val cartridgeName: String,
+        val chunkCount: Int = fileCount
     )
+
+    private const val CHUNK_SIZE_CHARS = 500
+    private const val CHUNK_OVERLAP_CHARS = 50
+    private val CHUNK_BOUNDARIES = charArrayOf('\n', '\t', ' ', '。', '！', '？', '!', '?', '.', '；', ';')
 
     fun packFromTreeUri(
         context: Context,
@@ -42,6 +47,7 @@ object CartridgePacker {
 
         try {
             val dbFile = File(tmpDir, "knowledge.db")
+            var chunkCount = 0
             val db = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
             try {
                 db.execSQL(
@@ -61,14 +67,22 @@ object CartridgePacker {
                     val insertKnowledge = db.compileStatement(
                         "INSERT INTO knowledge (title, content, source, license) VALUES (?, ?, ?, ?);"
                     )
+                    var insertedChunkCount = 0
                     for ((title, relPath, content) in items) {
-                        insertKnowledge.clearBindings()
-                        insertKnowledge.bindString(1, title)
-                        insertKnowledge.bindString(2, content)
-                        insertKnowledge.bindString(3, relPath)
-                        insertKnowledge.bindString(4, "Local User Knowledge")
-                        insertKnowledge.executeInsert()
+                        val chunks = splitIntoChunks(content)
+                        chunks.forEachIndexed { index, chunk ->
+                            // 複数チャンクの場合も、元ファイル名で検索できるようタイトルに通し番号を付ける。
+                            val chunkTitle = if (chunks.size == 1) title else "$title (${index + 1}/${chunks.size})"
+                            insertKnowledge.clearBindings()
+                            insertKnowledge.bindString(1, chunkTitle)
+                            insertKnowledge.bindString(2, chunk)
+                            insertKnowledge.bindString(3, relPath)
+                            insertKnowledge.bindString(4, "Local User Knowledge")
+                            insertKnowledge.executeInsert()
+                            insertedChunkCount++
+                        }
                     }
+                    chunkCount = insertedChunkCount
                     db.setTransactionSuccessful()
                 } finally {
                     db.endTransaction()
@@ -133,11 +147,54 @@ object CartridgePacker {
             return PackResult(
                 pcartFile = outPcart,
                 fileCount = items.size,
-                cartridgeName = cartridgeName
+                cartridgeName = cartridgeName,
+                chunkCount = chunkCount
             )
         } finally {
             tmpDir.deleteRecursively()
         }
+    }
+
+    /**
+     * Splits text into approximately 500 Unicode code points with a 50-code-point overlap.
+     * When possible, a chunk ends at a nearby sentence or whitespace boundary.
+     */
+    private fun splitIntoChunks(content: String): List<String> {
+        val text = content.trim()
+        if (text.isEmpty()) return emptyList()
+
+        val chunks = mutableListOf<String>()
+        var start = 0
+        while (start < text.length) {
+            val remainingCodePoints = text.codePointCount(start, text.length)
+            val targetCodePoints = minOf(CHUNK_SIZE_CHARS, remainingCodePoints)
+            var end = text.offsetByCodePoints(start, targetCodePoints)
+
+            if (end < text.length) {
+                val minimumBoundary = text.offsetByCodePoints(
+                    start,
+                    minOf(targetCodePoints, CHUNK_SIZE_CHARS * 3 / 4)
+                )
+                val boundaryIndex = text.lastIndexOfAny(CHUNK_BOUNDARIES, end - 1)
+                if (boundaryIndex >= minimumBoundary) {
+                    end = boundaryIndex + 1
+                }
+            }
+
+            if (end <= start) {
+                end = text.offsetByCodePoints(start, 1)
+            }
+
+            val chunk = text.substring(start, end).trim()
+            if (chunk.isNotEmpty()) chunks.add(chunk)
+            if (end >= text.length) break
+
+            val chunkCodePoints = text.codePointCount(start, end)
+            val overlap = minOf(CHUNK_OVERLAP_CHARS, (chunkCodePoints - 1).coerceAtLeast(0))
+            val nextStart = text.offsetByCodePoints(end, -overlap)
+            start = if (nextStart > start) nextStart else end
+        }
+        return chunks
     }
 
     private fun collectFilesRecursively(
@@ -181,4 +238,3 @@ object CartridgePacker {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 }
-

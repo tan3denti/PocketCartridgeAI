@@ -5,13 +5,20 @@ import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import java.io.File
 
+const val DEFAULT_MAX_NUM_TOKENS = 2048
+const val MIN_MAX_NUM_TOKENS = 128
+const val MAX_MAX_NUM_TOKENS = 32768
+
 /** Runs a dedicated LiteRT-LM translation model independently from the main model. */
-class LiteRtTranslator(modelFile: File) : AutoCloseable {
+class LiteRtTranslator(
+    modelFile: File,
+    maxNumTokens: Int = DEFAULT_MAX_NUM_TOKENS
+) : AutoCloseable {
     private val engine: Engine = Engine(
         EngineConfig(
             modelPath = modelFile.absolutePath,
             backend = Backend.CPU(),
-            maxNumTokens = 2048
+            maxNumTokens = maxNumTokens
         )
     ).apply {
         initialize()

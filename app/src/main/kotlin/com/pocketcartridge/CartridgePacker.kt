@@ -92,16 +92,17 @@ object CartridgePacker {
             }
 
             val templateText = """
-                以下の参考知識だけを根拠に、ユーザーの質問に自然な文章で直接回答してください。
-                - コードはユーザーが明示的にコード作成を依頼した場合だけ出力してください。
-                - 参考知識にない事実は推測せず、分からないと答えてください。
-                - 参考知識と無関係なプログラムの実装例やスクリプト案は出さないでください。
+                Answer the user's question clearly based on the provided Reference Knowledge.
+                - If the user asks for comparison, ranking, or aggregation (e.g., fastest, cheapest, fewest ingredients), analyze the numbers and lists in the Reference Knowledge and propose the best matching option(s) with clear reasons.
+                - Do not fabricate facts outside the Reference Knowledge. Only if the Reference Knowledge contains no relevant information at all, state that you do not know.
+                - Respond in the same language as the user's question.
 
-                質問:
+                User Question:
                 {{user_request}}
 
-                参考知識:
+                Reference Knowledge:
                 {{knowledge}}
+
             """.trimIndent()
 
             val promptsFile = File(tmpDir, "prompts.json")

@@ -75,19 +75,30 @@ object CartridgePacker {
                         "INSERT INTO knowledge (title, content, source, license) VALUES (?, ?, ?, ?);"
                     )
                     var insertedChunkCount = 0
-                    for (doc in items) {
-                        val chunks = if (doc.isCsv) {
-                            splitCsvIntoChunks(doc.content)
+                    for (document in items) {
+                        val records: List<Pair<String, String>> = if (document.isCsv) {
+                            splitCsvIntoRows(document.content).mapIndexed { index, row ->
+                                val title = "${document.title} - row ${index + 1}"
+                                title to row
+                            }
                         } else {
-                            splitIntoChunks(doc.content)
+                            val chunks = splitIntoChunks(document.content)
+                            chunks.mapIndexed { index, chunk ->
+                                // 複数チャンクの場合も、元ファイル名で検索できるようタイトルに通し番号を付ける。
+                                val title = if (chunks.size == 1) {
+                                    document.title
+                                } else {
+                                    "${document.title} (${index + 1}/${chunks.size})"
+                                }
+                                title to chunk
+                            }
                         }
-                        chunks.forEachIndexed { index, chunk ->
-                            // 複数チャンクの場合も、元ファイル名で検索できるようタイトルに通し番号を付ける。
-                            val chunkTitle = if (chunks.size == 1) doc.title else "${doc.title} (${index + 1}/${chunks.size})"
+
+                        for ((title, content) in records) {
                             insertKnowledge.clearBindings()
-                            insertKnowledge.bindString(1, chunkTitle)
-                            insertKnowledge.bindString(2, chunk)
-                            insertKnowledge.bindString(3, doc.path)
+                            insertKnowledge.bindString(1, title)
+                            insertKnowledge.bindString(2, content)
+                            insertKnowledge.bindString(3, document.path)
                             insertKnowledge.bindString(4, "Local User Knowledge")
                             insertKnowledge.executeInsert()
                             insertedChunkCount++
@@ -167,38 +178,79 @@ object CartridgePacker {
         }
     }
 
-    /**
-     * CSVをヘッダー行を保持したまま、行単位で約500コードポイント以内に分割する。
-     */
-    private fun splitCsvIntoChunks(content: String): List<String> {
-        val lines = content.trim().lines().filter { it.isNotBlank() }
-        if (lines.isEmpty()) return emptyList()
-        if (lines.size == 1) return splitIntoChunks(lines[0])
+    private fun splitCsvIntoRows(csv: String): List<String> {
+        val parsedRows = parseCsv(csv)
+        if (parsedRows.isEmpty()) return emptyList()
 
-        val header = lines[0]
-        val chunks = mutableListOf<String>()
-        var currentBuilder = StringBuilder(header)
-        var hasDataRow = false
+        val headers = parsedRows.first().mapIndexed { index, header ->
+            header.ifBlank { "column_${index + 1}" }
+        }
 
-        for (i in 1 until lines.size) {
-            val row = lines[i]
-            val candidateLength = currentBuilder.codePointCount(0, currentBuilder.length) +
-                1 + row.codePointCount(0, row.length)
+        return parsedRows.drop(1).mapIndexed { index, row ->
+            val fields = row.mapIndexed { columnIndex, value ->
+                val header = headers.getOrElse(columnIndex) {
+                    "column_${columnIndex + 1}"
+                }
 
-            if (hasDataRow && candidateLength > CHUNK_SIZE_CHARS) {
-                chunks.add(currentBuilder.toString())
-                currentBuilder = StringBuilder(header)
-                hasDataRow = false
+                "$header: $value"
             }
 
-            currentBuilder.append('\n').append(row)
-            hasDataRow = true
+            "row ${index + 1}\n" + fields.joinToString("\n")
+        }
+    }
+
+    private fun parseCsv(text: String): List<List<String>> {
+        val rows = mutableListOf<List<String>>()
+        var row = mutableListOf<String>()
+        var field = StringBuilder()
+        var quoted = false
+        var index = 0
+
+        while (index < text.length) {
+            val char = text[index]
+
+            when {
+                char == '"' && quoted &&
+                    index + 1 < text.length &&
+                    text[index + 1] == '"' -> {
+                    field.append('"')
+                    index++
+                }
+
+                char == '"' -> {
+                    quoted = !quoted
+                }
+
+                (char == ',' || char == '\n' || char == '\r') && !quoted -> {
+                    row.add(field.toString().trim())
+                    field = StringBuilder()
+
+                    if (char == '\n' || char == '\r') {
+                        if (
+                            char == '\r' &&
+                            index + 1 < text.length &&
+                            text[index + 1] == '\n'
+                        ) {
+                            index++
+                        }
+
+                        rows.add(row)
+                        row = mutableListOf()
+                    }
+                }
+
+                else -> field.append(char)
+            }
+
+            index++
         }
 
-        if (hasDataRow) {
-            chunks.add(currentBuilder.toString())
+        if (field.isNotEmpty() || row.isNotEmpty()) {
+            row.add(field.toString().trim())
+            rows.add(row)
         }
-        return chunks
+
+        return rows
     }
 
     /**

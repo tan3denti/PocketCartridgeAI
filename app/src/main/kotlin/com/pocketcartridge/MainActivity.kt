@@ -600,4 +600,3 @@ private fun translateKeepingCode(translator: LiteRtTranslator, text: String): St
         else if (part.isBlank()) part else translator.toJapanese(part)
     }.joinToString("")
 }
-```[cite: 3, 7]

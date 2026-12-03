@@ -119,32 +119,93 @@ class CartridgeManager(private val context: Context) {
             args.add(likePattern(terms.first()))
             args.add(limit.toString())
 
-            val cursor = database.rawQuery(sql, args.toTypedArray())
-            buildList {
-                cursor.use {
-                    val idIndex = it.getColumnIndexOrThrow("id")
-                    val titleIndex = it.getColumnIndexOrThrow("title")
-                    val contentIndex = it.getColumnIndexOrThrow("content")
-                    val sourceIndex = it.getColumnIndexOrThrow("source")
-                    val licenseIndex = it.getColumnIndexOrThrow("license")
-
-                    while (it.moveToNext()) {
-                        add(
-                            KnowledgeEntry(
-                                id = it.getString(idIndex),
-                                title = it.getString(titleIndex),
-                                content = it.getString(contentIndex),
-                                source = it.getString(sourceIndex),
-                                license = it.getString(licenseIndex),
-                            )
-                        )
-                    }
-                }
+            database.rawQuery(sql, args.toTypedArray()).use { cursor ->
+                buildKnowledgeEntries(cursor)
             }
         } finally {
             database.close()
         }
     }
+
+    fun knowledgeOverview(cartridge: Cartridge): String {
+        val database = SQLiteDatabase.openDatabase(
+            cartridge.databaseFile.absolutePath,
+            null,
+            SQLiteDatabase.OPEN_READONLY,
+        )
+
+        return try {
+            database.rawQuery(
+                """
+                SELECT source, COUNT(*) AS record_count
+                FROM knowledge
+                GROUP BY source
+                ORDER BY source
+                """.trimIndent(),
+                null,
+            ).use { cursor ->
+                buildList {
+                    while (cursor.moveToNext()) {
+                        val source = cursor.getString(0)
+                        val count = cursor.getInt(1)
+                        add("$source ($count records)")
+                    }
+                }.joinToString(", ").take(2_000)
+            }
+        } finally {
+            database.close()
+        }
+    }
+
+    fun getAllKnowledge(
+        cartridge: Cartridge,
+        limit: Int = 300,
+    ): List<KnowledgeEntry> {
+        if (limit <= 0) return emptyList()
+
+        val database = SQLiteDatabase.openDatabase(
+            cartridge.databaseFile.absolutePath,
+            null,
+            SQLiteDatabase.OPEN_READONLY,
+        )
+
+        return try {
+            database.rawQuery(
+                """
+                SELECT id, title, content, source, license
+                FROM knowledge
+                ORDER BY id ASC
+                LIMIT ?
+                """.trimIndent(),
+                arrayOf(limit.toString()),
+            ).use { cursor ->
+                buildKnowledgeEntries(cursor)
+            }
+        } finally {
+            database.close()
+        }
+    }
+
+    private fun buildKnowledgeEntries(cursor: android.database.Cursor): List<KnowledgeEntry> =
+        buildList {
+            val idIndex = cursor.getColumnIndexOrThrow("id")
+            val titleIndex = cursor.getColumnIndexOrThrow("title")
+            val contentIndex = cursor.getColumnIndexOrThrow("content")
+            val sourceIndex = cursor.getColumnIndexOrThrow("source")
+            val licenseIndex = cursor.getColumnIndexOrThrow("license")
+
+            while (cursor.moveToNext()) {
+                add(
+                    KnowledgeEntry(
+                        id = cursor.getString(idIndex),
+                        title = cursor.getString(titleIndex),
+                        content = cursor.getString(contentIndex),
+                        source = cursor.getString(sourceIndex),
+                        license = cursor.getString(licenseIndex),
+                    ),
+                )
+            }
+        }
 
     fun buildPrompt(cartridge: Cartridge, userRequest: String, knowledgeEntries: List<KnowledgeEntry>): String {
         val template = cartridge.prompts
@@ -302,3 +363,4 @@ sealed class CartridgeResult {
 
 private fun JSONArray.toStringList(): List<String> =
     (0 until length()).map { getString(it) }
+```[cite: 6]

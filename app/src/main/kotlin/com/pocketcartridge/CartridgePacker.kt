@@ -21,6 +21,13 @@ object CartridgePacker {
         val chunkCount: Int = fileCount
     )
 
+    private data class KnowledgeDocument(
+        val title: String,
+        val path: String,
+        val content: String,
+        val isCsv: Boolean,
+    )
+
     private const val CHUNK_SIZE_CHARS = 500
     private const val CHUNK_OVERLAP_CHARS = 50
     private val CHUNK_BOUNDARIES = charArrayOf('\n', '\t', ' ', '。', '！', '？', '!', '?', '.', '；', ';')
@@ -36,7 +43,7 @@ object CartridgePacker {
         val folderName = rootDoc.name ?: "custom_cartridge"
         val cartridgeName = customName?.takeIf { it.isNotBlank() } ?: folderName
 
-        val items = mutableListOf<Triple<String, String, String>>()
+        val items = mutableListOf<KnowledgeDocument>()
         collectFilesRecursively(context, rootDoc, "", items)
 
         if (items.isEmpty()) {
@@ -68,15 +75,15 @@ object CartridgePacker {
                         "INSERT INTO knowledge (title, content, source, license) VALUES (?, ?, ?, ?);"
                     )
                     var insertedChunkCount = 0
-                    for ((title, relPath, content) in items) {
-                        val chunks = splitIntoChunks(content)
+                    for (doc in items) {
+                        val chunks = splitIntoChunks(doc.content)
                         chunks.forEachIndexed { index, chunk ->
                             // 複数チャンクの場合も、元ファイル名で検索できるようタイトルに通し番号を付ける。
-                            val chunkTitle = if (chunks.size == 1) title else "$title (${index + 1}/${chunks.size})"
+                            val chunkTitle = if (chunks.size == 1) doc.title else "${doc.title} (${index + 1}/${chunks.size})"
                             insertKnowledge.clearBindings()
                             insertKnowledge.bindString(1, chunkTitle)
                             insertKnowledge.bindString(2, chunk)
-                            insertKnowledge.bindString(3, relPath)
+                            insertKnowledge.bindString(3, doc.path)
                             insertKnowledge.bindString(4, "Local User Knowledge")
                             insertKnowledge.executeInsert()
                             insertedChunkCount++
@@ -202,7 +209,7 @@ object CartridgePacker {
         context: Context,
         dir: DocumentFile,
         prefix: String,
-        out: MutableList<Triple<String, String, String>>
+        out: MutableList<KnowledgeDocument>
     ) {
         val children = dir.listFiles().sortedBy { it.name ?: "" }
         for (child in children) {
@@ -220,7 +227,8 @@ object CartridgePacker {
                         ?.trim()
                     if (!text.isNullOrEmpty() && !text.contains('\u0000')) {
                         val title = name.substringBeforeLast('.', name)
-                        out.add(Triple(title, relPath, text))
+                        val isCsv = name.endsWith(".csv", ignoreCase = true)
+                        out.add(KnowledgeDocument(title, relPath, text, isCsv))
                     }
                 }
             }

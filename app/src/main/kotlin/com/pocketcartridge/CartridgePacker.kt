@@ -76,7 +76,11 @@ object CartridgePacker {
                     )
                     var insertedChunkCount = 0
                     for (doc in items) {
-                        val chunks = splitIntoChunks(doc.content)
+                        val chunks = if (doc.isCsv) {
+                            splitCsvIntoChunks(doc.content)
+                        } else {
+                            splitIntoChunks(doc.content)
+                        }
                         chunks.forEachIndexed { index, chunk ->
                             // 複数チャンクの場合も、元ファイル名で検索できるようタイトルに通し番号を付ける。
                             val chunkTitle = if (chunks.size == 1) doc.title else "${doc.title} (${index + 1}/${chunks.size})"
@@ -100,9 +104,9 @@ object CartridgePacker {
 
             val templateText = """
                 Answer the user's question clearly based on the provided Reference Knowledge.
-                - If the user asks for comparison, ranking, or aggregation (e.g., fastest, cheapest, fewest ingredients), analyze the numbers and lists in the Reference Knowledge and propose the best matching option(s) with clear reasons.
-                - Do not fabricate facts outside the Reference Knowledge. Only if the Reference Knowledge contains no relevant information at all, state that you do not know.
-                - Respond in the same language as the user's question.
+- If the user asks for comparison, ranking, or aggregation (e.g., fastest, cheapest, fewest ingredients), analyze the numbers and lists in the Reference Knowledge and propose the best matching option(s) with clear reasons.
+- Do not fabricate facts outside the Reference Knowledge. Only if the Reference Knowledge contains no relevant information at all, state that you do not know.
+- Respond in the same language as the user's question.
 
                 User Question:
                 {{user_request}}
@@ -164,6 +168,40 @@ object CartridgePacker {
     }
 
     /**
+     * CSVをヘッダー行を保持したまま、行単位で約500コードポイント以内に分割する。
+     */
+    private fun splitCsvIntoChunks(content: String): List<String> {
+        val lines = content.trim().lines().filter { it.isNotBlank() }
+        if (lines.isEmpty()) return emptyList()
+        if (lines.size == 1) return splitIntoChunks(lines[0])
+
+        val header = lines[0]
+        val chunks = mutableListOf<String>()
+        var currentBuilder = StringBuilder(header)
+        var hasDataRow = false
+
+        for (i in 1 until lines.size) {
+            val row = lines[i]
+            val candidateLength = currentBuilder.codePointCount(0, currentBuilder.length) +
+                1 + row.codePointCount(0, row.length)
+
+            if (hasDataRow && candidateLength > CHUNK_SIZE_CHARS) {
+                chunks.add(currentBuilder.toString())
+                currentBuilder = StringBuilder(header)
+                hasDataRow = false
+            }
+
+            currentBuilder.append('\n').append(row)
+            hasDataRow = true
+        }
+
+        if (hasDataRow) {
+            chunks.add(currentBuilder.toString())
+        }
+        return chunks
+    }
+
+    /**
      * Splits text into approximately 500 Unicode code points with a 50-code-point overlap.
      * When possible, a chunk ends at a nearby sentence or whitespace boundary.
      */
@@ -209,7 +247,7 @@ object CartridgePacker {
         context: Context,
         dir: DocumentFile,
         prefix: String,
-        out: MutableList<KnowledgeDocument>
+        out: MutableList<KnowledgeDocument>,
     ) {
         val children = dir.listFiles().sortedBy { it.name ?: "" }
         for (child in children) {
@@ -221,14 +259,23 @@ object CartridgePacker {
                 collectFilesRecursively(context, child, relPath, out)
             } else if (child.isFile) {
                 if (child.length() in 1..1_048_576) {
-                    val text = context.contentResolver.openInputStream(child.uri)
+                    val text = context.contentResolver
+                        .openInputStream(child.uri)
                         ?.bufferedReader(Charsets.UTF_8)
                         ?.use { it.readText() }
                         ?.trim()
                     if (!text.isNullOrEmpty() && !text.contains('\u0000')) {
                         val title = name.substringBeforeLast('.', name)
-                        val isCsv = name.endsWith(".csv", ignoreCase = true)
-                        out.add(KnowledgeDocument(title, relPath, text, isCsv))
+                        val isCsv = name.substringAfterLast('.', "")
+                            .equals("csv", ignoreCase = true)
+                        out.add(
+                            KnowledgeDocument(
+                                title = title,
+                                path = relPath,
+                                content = text,
+                                isCsv = isCsv,
+                            ),
+                        )
                     }
                 }
             }

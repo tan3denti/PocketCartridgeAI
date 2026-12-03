@@ -363,4 +363,3 @@ sealed class CartridgeResult {
 
 private fun JSONArray.toStringList(): List<String> =
     (0 until length()).map { getString(it) }
-```[cite: 6]

@@ -298,7 +298,7 @@ private fun GemmaChatScreen() {
                     onClick = {
                         val requested = maxTokensInput.toIntOrNull()
                         if (requested == null || requested !in MIN_MAX_NUM_TOKENS..MAX_MAX_NUM_TOKENS) {
-                            maxTokensError = "$MIN_MAX_NUM_TOKENS ～ $MIN_MAX_NUM_TOKENS の整数を入力してください。"
+                            maxTokensError = "$MIN_MAX_NUM_TOKENS ～ $MAX_MAX_NUM_TOKENS の整数を入力してください。"
                         } else {
                             scope.launch {
                                 isBusy = true
@@ -407,7 +407,6 @@ private fun GemmaChatScreen() {
     }
 
     Column(Modifier.fillMaxSize().padding(12.dp)) {
-        // 上部ヘッダー（2段レイアウトでレイアウト崩れ・重なりを防止）
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -438,4 +437,186 @@ private fun GemmaChatScreen() {
                     Text("上限 \$maxNumTokens", style = MaterialTheme.typography.bodySmall)
                 }
                 if (translator != null) {
-                    Spacer(Modif
+Spacer(Modifier.width(4.dp))
+                    FilterChip(
+                        selected = useTranslation,
+                        onClick = { useTranslation = !useTranslation },
+                        label = { Text(if (useTranslation) "翻訳ON" else "翻訳OFF", style = MaterialTheme.typography.bodySmall) }
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+                FilledTonalButton(
+                    enabled = !isBusy,
+                    onClick = { showCartridgeDialog = true },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    Text("カートリッジ (\${activeCartridgeIds.size})", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+        if (isBusy) {
+            Spacer(Modifier.height(4.dp))
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        Spacer(Modifier.height(8.dp))
+
+        if (engine == null) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(enabled = !isBusy, onClick = { mainModelPicker.launch(arrayOf("*/*")) }) {
+                        Text(if (hasModel(mainModelFile)) "Gemmaモデル選択済み" else "1. Gemmaモデルを選択")
+                    }
+                    OutlinedButton(enabled = !isBusy, onClick = { translatorPicker.launch(arrayOf("*/*")) }) {
+                        Text(if (hasModel(translatorModelFile)) "翻訳モデル選択済み" else "2. 翻訳モデル（任意）")
+                    }
+                }
+                OutlinedButton(enabled = !isBusy, onClick = { showCartridgeDialog = true }) {
+                    Text("カートリッジ管理 (\${installedCartridges.size})")
+                }
+                if (hasModel(mainModelFile)) {
+                    Button(enabled = !isBusy, onClick = {
+                        scope.launch {
+                            isBusy = true
+                            loadMainModel()
+                            isBusy = false
+                        }
+                    }) { Text("保存済みGemmaで起動") }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(
+                    enabled = !isBusy,
+                    onClick = { translatorPicker.launch(arrayOf("*/*")) }
+                ) {
+                    Text(if (translator == null) "翻訳モデルを追加" else "翻訳モデルを変更")
+                }
+            }
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(messages) { message ->
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (message.isUser) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceVariant
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(if (message.isUser) "あなた" else "Gemma", modifier = Modifier.weight(1f))
+                                TextButton(onClick = { clipboard.setText(AnnotatedString(message.text)) }) { Text("コピー") }
+                            }
+                            SelectionContainer { Text(message.text) }
+                        }
+                    }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                OutlinedTextField(
+                    value = inputText,
+                    onValueChange = { inputText = it },
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("メッセージを入力...") },
+                    enabled = !isBusy
+                )
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    enabled = !isBusy && inputText.isNotBlank(),
+                    onClick = {
+                        val userMessage = inputText
+                        inputText = ""
+                        messages.add(ChatMessage(true, userMessage))
+                        val activeCarts = installedCartridges.filter { it.manifest.cartridgeId in activeCartridgeIds }
+                        val translate = useTranslation && translator != null
+                        val activeTranslator = translator
+                        val activeEngine = engine
+                        if (activeEngine == null) return@Button
+
+                        scope.launch {
+                            isBusy = true
+                            try {
+                                val reply = withContext(Dispatchers.IO) {
+                                    val retrievalPlanner = CartridgeRetrievalPlanner(activeEngine, cartridgeManager)
+                                    val plans = retrievalPlanner.createPlans(userMessage, activeCarts)
+
+                                    val promptSections = activeCarts.mapNotNull { cartridge ->
+                                        val plan = plans[cartridge.manifest.cartridgeId]
+                                            ?: RetrievalPlan(RetrievalMode.NONE)
+
+                                        val knowledgeEntries = when (plan.mode) {
+                                            RetrievalMode.SEARCH ->
+                                                cartridgeManager.searchKnowledge(
+                                                    cartridge,
+                                                    plan.query.ifBlank { userMessage },
+                                                )
+
+                                            RetrievalMode.ALL ->
+                                                cartridgeManager.getAllKnowledge(cartridge)
+
+                                            RetrievalMode.NONE ->
+                                                emptyList()
+                                        }
+
+                                        if (knowledgeEntries.isEmpty()) {
+                                            null
+                                        } else {
+                                            cartridgeManager.buildPrompt(
+                                                cartridge,
+                                                userMessage,
+                                                knowledgeEntries,
+                                            )
+                                        }
+                                    }
+
+                                    var prompt = if (promptSections.isEmpty()) {
+                                        userMessage
+                                    } else {
+                                        promptSections.joinToString("\n\n")
+                                    }
+
+                                    if (translate && activeTranslator != null) {
+                                        prompt = activeTranslator.toEnglish(prompt)
+                                    }
+
+                                    val conversation = activeEngine.createConversation()
+                                    val response = try {
+                                        conversation.sendMessage(prompt).toString()
+                                    } finally {
+                                        conversation.close()
+                                    }
+
+                                    if (translate && activeTranslator != null) {
+                                        translateKeepingCode(activeTranslator, response)
+                                    } else {
+                                        response
+                                    }
+                                }
+                                messages.add(ChatMessage(false, reply))
+                                statusText = "待機中"
+                            } catch (e: Exception) {
+                                messages.add(ChatMessage(false, "エラー: ${e.javaClass.simpleName}:${e.message}"))
+                                statusText = "エラー発生"
+                            } finally {
+                                isBusy = false
+                            }
+                        }
+                    }
+                ) { Text("送信") }
+            }
+        }
+    }
+}
+
+private fun translateKeepingCode(translator: LiteRtTranslator, text: String): String {
+    val fence = "```"
+    return text.split(fence).mapIndexed { index, part ->
+        if (index % 2 == 1) fence + part + fence
+        else if (part.isBlank()) part else translator.toJapanese(part)
+    }.joinToString("")
+}

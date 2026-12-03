@@ -522,30 +522,61 @@ private fun GemmaChatScreen() {
                             isBusy = true
                             try {
                                 val reply = withContext(Dispatchers.IO) {
-                                    var prompt = if (activeCarts.isEmpty()) {
-                                        userMessage
-                                    } else {
-                                        activeCarts.joinToString("\n\n") { cartridge ->
-                                            val entries = cartridgeManager.searchKnowledge(cartridge, userMessage)
-                                            cartridgeManager.buildPrompt(cartridge, userMessage, entries)
-                                        }
-                                    }
-                                    if (translate) prompt = activeTranslator!!.toEnglish(prompt)
-                                    val conversation = activeEngine!!.createConversation()
-                                    val response = try {
-                                        conversation.sendMessage(prompt).toString()
-                                    } finally {
-                                        conversation.close()
-                                    }
-                                    if (translate) translateKeepingCode(activeTranslator!!, response) else response
+    val retrievalPlanner = CartridgeRetrievalPlanner(activeEngine, cartridgeManager)
+    val plans = retrievalPlanner.createPlans(userMessage, activeCarts)
+
+    val promptSections = activeCarts.mapNotNull { cartridge ->
+        val plan = plans[cartridge.manifest.cartridgeId]
+            ?: RetrievalPlan(RetrievalMode.NONE)
+
+        val knowledgeEntries = when (plan.mode) {
+            RetrievalMode.SEARCH ->
+                cartridgeManager.searchKnowledge(
+                    cartridge,
+                    plan.query.ifBlank { userMessage },
+                )
+
+            RetrievalMode.ALL ->
+                cartridgeManager.getAllKnowledge(cartridge)
+
+            RetrievalMode.NONE ->
+                emptyList()
+        }
+
+        if (knowledgeEntries.isEmpty()) {
+            null
+        } else {
+            cartridgeManager.buildPrompt(
+                cartridge,
+                userMessage,
+                knowledgeEntries,
+            )
+        }
+    }
+
+    var prompt = if (promptSections.isEmpty()) {
+        userMessage
+    } else {
+        promptSections.joinToString("\n\n")
+    }
+
+    if (translate) {
+        prompt = activeTranslator!!.toEnglish(prompt)
+    }
+
+    val conversation = activeEngine.createConversation()
+    val response = try {
+        conversation.sendMessage(prompt).toString()
+    } finally {
+        conversation.close()
+    }
+
+    if (translate) {
+        translateKeepingCode(activeTranslator, response)
+    } else {
+        response
+    }
                                 }
-                                messages.add(ChatMessage(false, reply))
-                                statusText = "待機中"
-                            } catch (e: Exception) {
-                                messages.add(ChatMessage(false, "エラー: ${e.javaClass.simpleName}: ${e.message}"))
-                                statusText = "エラー発生"
-                            } finally {
-                                isBusy = false
                             }
                         }
                     }

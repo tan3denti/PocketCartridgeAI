@@ -24,34 +24,34 @@ class CartridgeRetrievalPlanner(
     ): Map<String, RetrievalPlan> {
         if (userQuestion.isBlank() || cartridges.isEmpty()) return emptyMap()
 
-        val overview = cartridges.joinToString("\n") { cartridge ->
-            buildString {
-                append("cartridgeId=${cartridge.manifest.cartridgeId}\n")
-                append("name=${cartridge.manifest.name}\n")
-                append(cartridgeManager.knowledgeOverview(cartridge))
+        // 比較・ランキング・集計系の質問は2Bモデルに判断させず確実にALLにする
+        val isAggregationQuery = listOf(
+            "一番", "最も", "比較", "ランキング", "一覧", "全部", "すべて", "少ない", "多い", "早い", "安い", "高い"
+        ).any { userQuestion.contains(it) }
+
+        if (isAggregationQuery) {
+            return cartridges.associate {
+                it.manifest.cartridgeId to RetrievalPlan(RetrievalMode.ALL)
             }
         }
 
+        val overview = cartridges.joinToString("\n") { cartridge ->
+            "- ${cartridge.manifest.name}: ${cartridgeManager.knowledgeOverview(cartridge)}"
+        }
+
+        // 2Bモデルでも確実に答えられるシンプルな1階層JSONにする
         val prompt = """
-            あなたはローカル知識検索のルーターです。
-            質問に対して、カートリッジごとに検索方法を決定してください。
+            ユーザーの質問に答えるため、以下の資料を検索すべきか判定してください。
+            出力は必ずJSON1行のみにしてください。
 
-            選択肢:
-            - none: カートリッジに関係なく、検索不要
-            - search: 質問に関係する少数の知識だけ検索
-            - all: 比較・ランキング・集計・一覧・全件確認などで、必要な全レコードが必要
+            - 比較・一覧・集計が必要なら: {"mode":"all","query":""}
+            - 特定の単語で検索するなら: {"mode":"search","query":"検索キーワード"}
+            - 資料に全く関係ない雑談なら: {"mode":"none","query":""}
 
-            以下のJSONだけを返してください。
-            カートリッジIDをキーにし、値は
-            {"mode":"none","query":""}
-            {"mode":"search","query":"検索語"}
-            {"mode":"all","query":""}
-
-            質問:
-            $userQuestion
-
-            カートリッジ:
+            資料一覧:
             $overview
+
+            質問: $userQuestion
         """.trimIndent()
 
         return try {
@@ -62,10 +62,36 @@ class CartridgeRetrievalPlanner(
                 conversation.close()
             }
 
-            parsePlans(response, cartridges)
+            val jsonStart = response.indexOf('{')
+            val jsonEnd = response.lastIndexOf('}')
+            if (jsonStart >= 0 && jsonEnd > jsonStart) {
+                val json = JSONObject(response.substring(jsonStart, jsonEnd + 1))
+                val mode = when (json.optString("mode").lowercase()) {
+                    "all" -> RetrievalMode.ALL
+                    "none" -> RetrievalMode.NONE
+                    else -> RetrievalMode.SEARCH
+                }
+                val query = json.optString("query", "").ifBlank { userQuestion }
+                cartridges.associate { it.manifest.cartridgeId to RetrievalPlan(mode, query) }
+            } else {
+                // JSONパース失敗時はサボらせず質問文でSEARCHする
+                fallbackSearch(userQuestion, cartridges)
+            }
         } catch (_: Exception) {
-            cartridges.associate {
-                it.manifest.cartridgeId to RetrievalPlan(RetrievalMode.NONE)
+            fallbackSearch(userQuestion, cartridges)
+        }
+    }
+
+    private fun fallbackSearch(
+        userQuestion: String,
+        cartridges: List<Cartridge>,
+    ): Map<String, RetrievalPlan> {
+        return cartridges.associate {
+            it.manifest.cartridgeId to RetrievalPlan(RetrievalMode.SEARCH, userQuestion)
+        }
+    }
+}
+
             }
         }
     }

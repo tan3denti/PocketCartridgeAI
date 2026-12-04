@@ -447,15 +447,11 @@ private fun GemmaChatScreen() {
                 }
                 Spacer(Modifier.width(4.dp))
                 FilledTonalButton(
-            }
-                }
-                Spacer(Modifier.width(4.dp))
-                FilledTonalButton(
                     enabled = !isBusy,
                     onClick = { showCartridgeDialog = true },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                 ) {
-                    Text("カートリッジ (\${activeCartridgeIds.size})", style = MaterialTheme.typography.bodySmall)
+                    Text("カートリッジ (${activeCartridgeIds.size})", style = MaterialTheme.typography.bodySmall)
                 }
             }
         if (isBusy) {

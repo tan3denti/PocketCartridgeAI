@@ -438,13 +438,18 @@ private fun GemmaChatScreen() {
                 }
                 if (translator != null) {
                     Spacer(Modifier.width(4.dp))
-                    FilteChip(
-                    selected = useTranslation,
+                    FilterChip(
+                        selected = useTranslation,
                         onClick = { useTranslation = !useTranslation },
-                        label = { Text(if (useTranslation) "翻訳ON" else "翻訳OFF", style = MaterialTheme.typography.bodySmall) }
+                        label = {
+                            Text(
+                                if (useTranslation) "翻訳ON" else "翻訳OFF",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
                     )
                 }
-                Spacer(Modifier.width(4.dp))
+                    .width(4.dp))
                 FilledTonalButton(
                     enabled = !isBusy,
                     onClick = { showCartridgeDialog = true },

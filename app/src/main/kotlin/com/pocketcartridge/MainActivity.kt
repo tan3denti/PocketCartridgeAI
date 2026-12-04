@@ -298,7 +298,7 @@ private fun GemmaChatScreen() {
                     onClick = {
                         val requested = maxTokensInput.toIntOrNull()
                         if (requested == null || requested !in MIN_MAX_NUM_TOKENS..MAX_MAX_NUM_TOKENS) {
-                            maxTokensError = "$MIN_MAX_NUM_TOKENS ～ $MAX_MAX_NUM_TOKENS の整数を入力してください。"
+                            maxTokensError = "$MIN_MAX_NUM_TOKENS ～ $MIN_MAX_NUM_TOKENS の整数を入力してください。"
                         } else {
                             scope.launch {
                                 isBusy = true
@@ -437,7 +437,7 @@ private fun GemmaChatScreen() {
                     Text("上限 \$maxNumTokens", style = MaterialTheme.typography.bodySmall)
                 }
                 if (translator != null) {
-Spacer(Modifier.width(4.dp))
+                    Spacer(Modifier.width(4.dp))
                     FilterChip(
                         selected = useTranslation,
                         onClick = { useTranslation = !useTranslation },

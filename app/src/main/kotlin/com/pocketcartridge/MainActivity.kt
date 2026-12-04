@@ -437,13 +437,16 @@ private fun GemmaChatScreen() {
                     Text("上限 \$maxNumTokens", style = MaterialTheme.typography.bodySmall)
                 }
                 if (translator != null) {
-                Spacer(Modifier.width(4.dp))
-                FilterChip(
+                    Spacer(Modifier.width(4.dp))
+                    FilterChip(
                         selected = useTranslation,
                         onSelectedChange = { useTranslation = it },
                         label = { Text("翻訳") },
                         enabled = !isBusy
-                  )
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+                FilledTonalButton(
             }
                 }
                 Spacer(Modifier.width(4.dp))

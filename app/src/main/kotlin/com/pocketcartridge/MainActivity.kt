@@ -458,7 +458,6 @@ private fun GemmaChatScreen() {
                     Text("カートリッジ (\${activeCartridgeIds.size})", style = MaterialTheme.typography.bodySmall)
                 }
             }
-        }
         if (isBusy) {
             Spacer(Modifier.height(4.dp))
             LinearProgressIndicator(Modifier.fillMaxWidth())

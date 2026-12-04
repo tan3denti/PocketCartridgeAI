@@ -434,7 +434,7 @@ private fun GemmaChatScreen() {
                     },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                 ) {
-                    Text("上限 \$maxNumTokens", style = MaterialTheme.typography.bodySmall)
+                    Text("上限 $maxNumTokens", style = MaterialTheme.typography.bodySmall)
                 }
                 if (translator != null) {
                     Spacer(Modifier.width(4.dp))

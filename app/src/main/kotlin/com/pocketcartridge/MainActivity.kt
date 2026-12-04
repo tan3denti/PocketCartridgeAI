@@ -449,7 +449,6 @@ private fun GemmaChatScreen() {
                         }
                     )
                 }
-                    .width(4.dp))
                 FilledTonalButton(
                     enabled = !isBusy,
                     onClick = { showCartridgeDialog = true },

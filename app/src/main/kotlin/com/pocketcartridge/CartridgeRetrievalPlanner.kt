@@ -24,7 +24,6 @@ class CartridgeRetrievalPlanner(
     ): Map<String, RetrievalPlan> {
         if (userQuestion.isBlank() || cartridges.isEmpty()) return emptyMap()
 
-        // 比較・ランキング・集計系の質問は2Bモデルに判断させず確実にALLにする
         val isAggregationQuery = listOf(
             "一番", "最も", "比較", "ランキング", "一覧", "全部", "すべて", "少ない", "多い", "早い", "安い", "高い"
         ).any { userQuestion.contains(it) }
@@ -39,7 +38,6 @@ class CartridgeRetrievalPlanner(
             "- ${cartridge.manifest.name}: ${cartridgeManager.knowledgeOverview(cartridge)}"
         }
 
-        // 2Bモデルでも確実に答えられるシンプルな1階層JSONにする
         val prompt = """
             ユーザーの質問に答えるため、以下の資料を検索すべきか判定してください。
             出力は必ずJSON1行のみにしてください。
@@ -74,7 +72,6 @@ class CartridgeRetrievalPlanner(
                 val query = json.optString("query", "").ifBlank { userQuestion }
                 cartridges.associate { it.manifest.cartridgeId to RetrievalPlan(mode, query) }
             } else {
-                // JSONパース失敗時はサボらせず質問文でSEARCHする
                 fallbackSearch(userQuestion, cartridges)
             }
         } catch (_: Exception) {
@@ -88,42 +85,6 @@ class CartridgeRetrievalPlanner(
     ): Map<String, RetrievalPlan> {
         return cartridges.associate {
             it.manifest.cartridgeId to RetrievalPlan(RetrievalMode.SEARCH, userQuestion)
-        }
-    }
-}
-
-            }
-        }
-    }
-
-    private fun parsePlans(
-        response: String,
-        cartridges: List<Cartridge>,
-    ): Map<String, RetrievalPlan> {
-        val jsonStart = response.indexOf('{')
-        val jsonEnd = response.lastIndexOf('}')
-        if (jsonStart < 0 || jsonEnd <= jsonStart) return emptyMap()
-
-        return try {
-            val json = JSONObject(response.substring(jsonStart, jsonEnd + 1))
-
-            cartridges.mapNotNull { cartridge ->
-                val id = cartridge.manifest.cartridgeId
-                val planJson = json.optJSONObject(id) ?: return@mapNotNull null
-
-                val mode = when (planJson.optString("mode").lowercase()) {
-                    "search" -> RetrievalMode.SEARCH
-                    "all" -> RetrievalMode.ALL
-                    else -> RetrievalMode.NONE
-                }
-
-                id to RetrievalPlan(
-                    mode = mode,
-                    query = planJson.optString("query", ""),
-                )
-            }.toMap()
-        } catch (_: Exception) {
-            emptyMap()
         }
     }
 }

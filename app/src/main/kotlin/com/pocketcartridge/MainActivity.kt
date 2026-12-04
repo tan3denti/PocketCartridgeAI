@@ -111,7 +111,7 @@ private fun GemmaChatScreen() {
         translator = newTranslator
         previousTranslator?.close()
         useTranslation = true
-        statusText = "翻訳モデル準備完了（最大トークン: \$requestedMaxNumTokens）"
+        statusText = "翻訳モデル準備完了（最大トークン: $requestedMaxNumTokens）"
     }
 
     suspend fun loadMainModel(requestedMaxNumTokens: Int = maxNumTokens): Boolean {
@@ -218,7 +218,7 @@ private fun GemmaChatScreen() {
                         statusText = "カートリッジ作成・追加完了"
                     }
                     is CartridgeResult.Failure -> {
-                        cartridgeFeedback = "追加できませんでした: \${installed.message}"
+                        cartridgeFeedback = "追加できませんでした: ${installed.message}"
                         statusText = cartridgeFeedback
                     }
                 }
@@ -252,7 +252,7 @@ private fun GemmaChatScreen() {
                         statusText = "カートリッジを追加しました"
                     }
                     is CartridgeResult.Failure -> {
-                        cartridgeFeedback = "追加できませんでした: \${result.message}"
+                        cartridgeFeedback = "追加できませんでした: ${result.message}"
                         statusText = cartridgeFeedback
                     }
                 }
@@ -319,9 +319,9 @@ private fun GemmaChatScreen() {
                                             .putInt("gemma_max_num_tokens", requested)
                                             .apply()
                                         if (translatorReloadError == null) {
-                                            statusText = "最大トークン数を \$requested に設定しました。"
+                                            statusText = "最大トークン数を $requested に設定しました。"
                                         } else {
-                                            statusText = "最大トークン数を保存しました。翻訳モデルは再読み込みできませんでした: \${translatorReloadError.message}"
+                                            statusText = "最大トークン数を保存しました。翻訳モデルは再読み込みできませんでした: ${translatorReloadError.message}"
                                         }
                                         showMaxTokensDialog = false
                                     }
@@ -454,7 +454,7 @@ private fun GemmaChatScreen() {
                     onClick = { showCartridgeDialog = true },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                 ) {
-                    Text("カートリッジ (\${activeCartridgeIds.size})", style = MaterialTheme.typography.bodySmall)
+                    Text("カートリッジ (${activeCartridgeIds.size})", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -475,7 +475,7 @@ private fun GemmaChatScreen() {
                     }
                 }
                 OutlinedButton(enabled = !isBusy, onClick = { showCartridgeDialog = true }) {
-                    Text("カートリッジ管理 (\${installedCartridges.size})")
+                    Text("カートリッジ管理 (${installedCartridges.size})")
                 }
                 if (hasModel(mainModelFile)) {
                     Button(enabled = !isBusy, onClick = {

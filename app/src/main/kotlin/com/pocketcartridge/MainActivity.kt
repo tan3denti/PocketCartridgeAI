@@ -1,4 +1,3 @@
-```kotlin
 package com.pocketcartridge
 
 import android.content.Context

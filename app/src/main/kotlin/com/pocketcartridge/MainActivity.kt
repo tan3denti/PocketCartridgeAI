@@ -95,7 +95,7 @@ private fun GemmaChatScreen() {
     }
     var showCartridgeDialog by remember { mutableStateOf(false) }
     val messages = remember { mutableStateListOf<ChatMessage>() }
-    // モデルが返したThinkingチャンネルを、回答ごとに個別に開閉する。
+    // 回答ごとのThinking展開状態を個別に管理する。
     val expandedThoughts = remember { mutableStateMapOf<Int, Boolean>() }
     val installedCartridges = remember { mutableStateListOf<Cartridge>() }
     val activeCartridgeIds = remember { mutableStateListOf<String>() }
@@ -145,7 +145,7 @@ private fun GemmaChatScreen() {
         translator = newTranslator
         previousTranslator?.close()
         useTranslation = true
-        statusText = "翻訳モデル準備完了（最大トークン: $requestedMaxNumTokens）"
+        statusText = "翻訳モデル準備完了（最大トークン: \$requestedMaxNumTokens）"
     }
 
     suspend fun loadMainModel(requestedMaxNumTokens: Int = maxNumTokens): Boolean {
@@ -178,7 +178,7 @@ private fun GemmaChatScreen() {
             statusText = "Gemma準備完了（最大トークン: $requestedMaxNumTokens）${if (translator != null) "（翻訳モデル利用可）" else ""}"
             true
         } catch (e: Exception) {
-            statusText = "Gemma初期化エラー: ${e.javaClass.simpleName}: ${e.message}"
+            statusText = "Gemma初期化エラー: ${e.javaClass.simpleName}:${e.message}"
             false
         }
     }
@@ -199,7 +199,7 @@ private fun GemmaChatScreen() {
             } catch (e: Exception) {
                 mainModelFile.delete()
                 filesChanged++
-                statusText = "Gemmaモデル読込エラー: ${e.javaClass.simpleName}: ${e.message}"
+                statusText = "Gemmaモデル読込エラー: ${e.javaClass.simpleName}:${e.message}"
             } finally {
                 isBusy = false
             }
@@ -224,7 +224,7 @@ private fun GemmaChatScreen() {
                 filesChanged++
                 translator = null
                 useTranslation = false
-                statusText = "翻訳モデル読込エラー: ${e.javaClass.simpleName}: ${e.message}"
+                statusText = "翻訳モデル読込エラー: ${e.javaClass.simpleName}:${e.message}"
             } finally {
                 isBusy = false
             }
@@ -253,12 +253,12 @@ private fun GemmaChatScreen() {
                         statusText = "カートリッジ作成・追加完了"
                     }
                     is CartridgeResult.Failure -> {
-                        cartridgeFeedback = "追加できませんでした: ${installed.message}"
+                        cartridgeFeedback = "追加できませんでした: \${installed.message}"
                         statusText = cartridgeFeedback
                     }
                 }
             } catch (e: Exception) {
-                cartridgeFeedback = "作成に失敗しました: ${e.javaClass.simpleName}: ${e.message ?: "詳細なし"}"
+                cartridgeFeedback = "作成に失敗しました: ${e.javaClass.simpleName}:${e.message ?: "詳細なし"}"
                 statusText = cartridgeFeedback
             } finally {
                 isBusy = false
@@ -287,12 +287,12 @@ private fun GemmaChatScreen() {
                         statusText = "カートリッジを追加しました"
                     }
                     is CartridgeResult.Failure -> {
-                        cartridgeFeedback = "追加できませんでした: ${result.message}"
+                        cartridgeFeedback = "追加できませんでした: \${result.message}"
                         statusText = cartridgeFeedback
                     }
                 }
             } catch (e: Exception) {
-                cartridgeFeedback = "読み込みに失敗しました: ${e.javaClass.simpleName}: ${e.message ?: "詳細なし"}"
+                cartridgeFeedback = "読み込みに失敗しました: ${e.javaClass.simpleName}:${e.message ?: "詳細なし"}"
                 statusText = cartridgeFeedback
             } finally {
                 isBusy = false
@@ -355,9 +355,9 @@ private fun GemmaChatScreen() {
                                             .putInt("gemma_max_num_tokens", requested)
                                             .apply()
                                         if (translatorReloadError == null) {
-                                            statusText = "最大トークン数を $requested に設定しました。"
+                                            statusText = "最大トークン数を \$requested に設定しました。"
                                         } else {
-                                            statusText = "最大トークン数を保存しました。翻訳モデルは再読み込みできませんでした: ${translatorReloadError.message}"
+                                            statusText = "最大トークン数を保存しました。翻訳モデルは再読み込みできませんでした: \${translatorReloadError.message}"
                                         }
                                         showMaxTokensDialog = false
                                     }
@@ -448,296 +448,4 @@ private fun GemmaChatScreen() {
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-  Column(Modifier.weight(1f)) {
-                Text("PocketCartridge", style = MaterialTheme.typography.titleMedium)
-                Text(statusText, style = MaterialTheme.typography.bodySmall)
-            }
-            TextButton(
-                enabled = !isBusy,
-                onClick = {
-                    maxTokensInput = maxNumTokens.toString()
-                    maxTokensError = ""
-                    showMaxTokensDialog = true
-                }
-            ) {
-                Text("上限 $maxNumTokens")
-            }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (translator != null) {
-                FilterChip(
-                    selected = useTranslation,
-                    onClick = { useTranslation = !useTranslation },
-                    enabled = !isBusy,
-                    label = { Text(if (useTranslation) "翻訳 ON" else "翻訳 OFF") }
-                )
-            } else {
-                OutlinedButton(
-                    enabled = !isBusy,
-                    onClick = { translatorPicker.launch(arrayOf("*/*")) }
-                ) {
-                    Text("翻訳モデルを追加")
-                }
-            }
-            FilledTonalButton(
-                enabled = !isBusy,
-                onClick = { showCartridgeDialog = true }
-            ) {
-                Text("カートリッジ (${activeCartridgeIds.size})")
-            }
-        }
-
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Text("応答モード", style = MaterialTheme.typography.labelMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ResponseMode.values().forEach { mode ->
-                    FilterChip(
-                        selected = responseMode == mode,
-                        onClick = { selectResponseMode(mode) },
-                        enabled = !isBusy,
-                        label = { Text(mode.label) }
-                    )
-                }
-            }
-        }
-
-        if (isBusy) {
-            Spacer(Modifier.height(4.dp))
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-        }
-        Spacer(Modifier.height(8.dp))
-
-        if (engine == null) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !isBusy,
-                    onClick = { mainModelPicker.launch(arrayOf("*/*")) }
-                ) {
-                    Text(if (hasModel(mainModelFile)) "Gemmaモデル選択済み" else "1. Gemmaモデルを選択")
-                }
-                OutlinedButton(
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !isBusy,
-                    onClick = { translatorPicker.launch(arrayOf("*/*")) }
-                ) {
-                    Text(if (hasModel(translatorModelFile)) "翻訳モデル選択済み" else "2. 翻訳モデル（任意）")
-                }
-                OutlinedButton(enabled = !isBusy, onClick = { showCartridgeDialog = true }) {
-                    Text("カートリッジ管理 (${installedCartridges.size})")
-                }
-                if (hasModel(mainModelFile)) {
-                    Button(enabled = !isBusy, onClick = {
-                        scope.launch {
-                            isBusy = true
-                            loadMainModel()
-                            isBusy = false
-                        }
-                    }) { Text("保存済みGemmaで起動") }
-                }
-            }
-        } else {
-            if (translator != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    TextButton(
-                        enabled = !isBusy,
-                        onClick = { translatorPicker.launch(arrayOf("*/*")) }
-                    ) {
-                        Text("翻訳モデルを変更")
-                    }
-                }
-            }
-            LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                itemsIndexed(messages) { messageIndex, message ->
-                    Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (message.isUser) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceVariant
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    if (message.isUser) "あなた" else "Gemma",
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(
-                                    onClick = {
-                                        clipboard.setText(AnnotatedString(message.text))
-                                    }
-                                ) {
-                                    Text("コピー")
-                                }
-                            }
-                            SelectionContainer { Text(message.text) }
-
-                            if (!message.isUser && !message.thought.isNullOrEmpty()) {
-                                val isThoughtExpanded = expandedThoughts[messageIndex] == true
-                                // 中身はモデルが出力したthoughtチャンネルの文字列をそのまま使い、<think>で囲む。
-                                val thinkingBlock = buildString {
-                                    append("<think>\n")
-                                    append(message.thought)
-                                    if (!message.thought.endsWith("\n")) append('\n')
-                                    append("</think>")
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.Start,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    TextButton(
-                                        onClick = {
-                                            expandedThoughts[messageIndex] = !isThoughtExpanded
-                                        }
-                                    ) {
-                                        Text(
-                                            if (isThoughtExpanded) {
-                                                "Thinkingを閉じる"
-                                            } else {
-                                                "Thinkingを表示"
-                                            }
-                                        )
-                                    }
-                                    TextButton(
-                                        onClick = {
-                                            clipboard.setText(AnnotatedString(thinkingBlock))
-                                        }
-                                    ) {
-                                        Text("Thinkingをコピー")
-                                    }
-                                }
-
-                                if (isThoughtExpanded) {
-                                    Surface(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        color = MaterialTheme.colorScheme.surface,
-                                        shape = MaterialTheme.shapes.small
-                                    ) {
-                                        SelectionContainer {
-                                            Text(
-                                                thinkingBlock,
-                                                modifier = Modifier.padding(10.dp),
-                                                style = MaterialTheme.typography.bodySmall
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
-                OutlinedTextField(
-                    value = inputText,
-                    onValueChange = { inputText = it },
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text("メッセージを入力...") },
-                    enabled = !isBusy
-                )
-                Spacer(Modifier.width(8.dp))
-                Button(
-                    enabled = !isBusy && inputText.isNotBlank(),
-                    onClick = {
-                        val userMessage = inputText
-                        inputText = ""
-                        messages.add(ChatMessage(true, userMessage))
-                        val activeCarts = installedCartridges.filter { it.manifest.cartridgeId in activeCartridgeIds }
-                        val translate = useTranslation && translator != null
-                        val activeTranslator = translator
-                        val activeEngine = engine
-                        val selectedResponseMode = responseMode
-                        val useThinking = selectedResponseMode == ResponseMode.THINKING
-                        val responseModeStatus = selectedResponseMode.label
-                        scope.launch {
-                            isBusy = true
-                            statusText = "回答生成中（$responseModeStatus）"
-                            try {
-val reply = withContext(Dispatchers.IO) {
-                                    var prompt = if (activeCarts.isEmpty()) {
-                                        userMessage
-                                    } else {
-                                        activeCarts.joinToString("\n\n") { cartridge ->
-                                            val entries = cartridgeManager.searchKnowledge(cartridge, userMessage)
-                                            cartridgeManager.buildPrompt(cartridge, userMessage, entries)
-                                        }
-                                    }
-                                    if (translate) prompt = activeTranslator!!.toEnglish(prompt)
-                                    val conversation = activeEngine!!.createConversation()
-                                    val (answerText, thoughtText) = try {
-                                        val responseMessage = conversation.sendMessage(
-                                            content = prompt,
-                                            thinkingConfig = ThinkingConfig(
-                                                enableThinking = useThinking,
-                                                thinkingTokenBudget = if (useThinking) -1 else 0
-                                            )
-                                        )
-                                        val rawThought = if (useThinking) {
-                                            responseMessage.channels["thought"]?.toString()
-                                        } else {
-                                            null
-                                        }
-                                        responseMessage.toString() to rawThought
-                                    } finally {
-                                        conversation.close()
-                                    }
-                                    val finalAnswer = if (translate) {
-                                        translateKeepingCode(activeTranslator!!, answerText)
-                                    } else {
-                                        answerText
-                                    }
-                                    finalAnswer to thoughtText
-}
-                                        conversation.close()
-                                    }
-                                        conversation.close()
-                                    }
-                                    val finalAnswer = if (translate) {
-                                        translateKeepingCode(activeTranslator!!, answerText)
-                                    } else {
-                                        answerText
-                                    }
-                                    finalAnswer to thoughtText
-                                }
-                                val (replyText, thoughtText) = reply
-                                messages.add(ChatMessage(false, replyText, thoughtText))
-                                statusText = "待機中"
-                            } catch (e: Exception) {
-                                messages.add(ChatMessage(false, "エラー: ${e.javaClass.simpleName}: ${e.message}"))
-                                statusText = "エラー発生"
-                            } finally {
-                                isBusy = false
-                            }
-                        }
-                    }
-                ) { Text("送信") }
-            }
-        }
-    }
-}
-
-private fun translateKeepingCode(translator: LiteRtTranslator, text: String): String {
-    val fence = "```"
-    return text.split(fence).mapIndexed { index, part ->
-        if (index % 2 == 1) fence + part + fence
-        else if (part.isBlank()) part else translator.toJapanese(part)
-    }.joinToString("")
-}
+           

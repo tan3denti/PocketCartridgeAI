@@ -681,7 +681,7 @@ private fun GemmaChatScreen() {
                                         }
                                     }
                                     if (translate) prompt = activeTranslator!!.toEnglish(prompt)
-                                    val conversation = activeEngine!!.createConversation()
+val conversation = activeEngine!!.createConversation()
                                     val (answerText, thoughtText) = try {
                                         val responseMessage = conversation.sendMessage(
                                             prompt,
@@ -691,12 +691,14 @@ private fun GemmaChatScreen() {
                                             )
                                         )
                                         val rawThought = if (useThinking) {
-                                            responseMessage.channels["thought"]
+                                            responseMessage.channels["thought"]?.toString()
                                         } else {
                                             null
                                         }
-                                        responseMessage.text to rawThought
+                                        responseMessage.toString() to rawThought
                                     } finally {
+                                        conversation.close()
+                                    }
                                         conversation.close()
                                     }
                                     val finalAnswer = if (translate) {

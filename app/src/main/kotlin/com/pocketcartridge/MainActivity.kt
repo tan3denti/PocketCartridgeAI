@@ -671,7 +671,7 @@ private fun GemmaChatScreen() {
                             isBusy = true
                             statusText = "回答生成中（$responseModeStatus）"
                             try {
-                                val reply = withContext(Dispatchers.IO) {
+val reply = withContext(Dispatchers.IO) {
                                     var prompt = if (activeCarts.isEmpty()) {
                                         userMessage
                                     } else {
@@ -681,10 +681,10 @@ private fun GemmaChatScreen() {
                                         }
                                     }
                                     if (translate) prompt = activeTranslator!!.toEnglish(prompt)
-val conversation = activeEngine!!.createConversation()
+                                    val conversation = activeEngine!!.createConversation()
                                     val (answerText, thoughtText) = try {
                                         val responseMessage = conversation.sendMessage(
-                                            prompt,
+                                            content = prompt,
                                             thinkingConfig = ThinkingConfig(
                                                 enableThinking = useThinking,
                                                 thinkingTokenBudget = if (useThinking) -1 else 0
@@ -697,6 +697,15 @@ val conversation = activeEngine!!.createConversation()
                                         }
                                         responseMessage.toString() to rawThought
                                     } finally {
+                                        conversation.close()
+                                    }
+                                    val finalAnswer = if (translate) {
+                                        translateKeepingCode(activeTranslator!!, answerText)
+                                    } else {
+                                        answerText
+                                    }
+                                    finalAnswer to thoughtText
+}
                                         conversation.close()
                                     }
                                         conversation.close()

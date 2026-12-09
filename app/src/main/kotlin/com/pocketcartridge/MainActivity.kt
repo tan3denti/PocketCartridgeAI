@@ -26,13 +26,18 @@ import androidx.compose.ui.unit.dp
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.ThinkingConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 
-data class ChatMessage(val isUser: Boolean, val text: String)
+data class ChatMessage(
+    val isUser: Boolean,
+    val text: String,
+    val thought: String? = null
+)
 
 private enum class ResponseMode(val label: String, val preferenceValue: String) {
     FAST("高速", "fast"),
@@ -90,10 +95,8 @@ private fun GemmaChatScreen() {
     }
     var showCartridgeDialog by remember { mutableStateOf(false) }
     val messages = remember { mutableStateListOf<ChatMessage>() }
-    // 回答ごとの解説。通常は折りたたみ、必要な回答だけ個別に生成・表示する。
-    val explanations = remember { mutableStateMapOf<Int, String>() }
-    val expandedExplanations = remember { mutableStateMapOf<Int, Boolean>() }
-    val loadingExplanations = remember { mutableStateMapOf<Int, Boolean>() }
+    // モデルが返したThinkingチャンネルを、回答ごとに個別に開閉する。
+    val expandedThoughts = remember { mutableStateMapOf<Int, Boolean>() }
     val installedCartridges = remember { mutableStateListOf<Cartridge>() }
     val activeCartridgeIds = remember { mutableStateListOf<String>() }
 
@@ -445,8 +448,8 @@ private fun GemmaChatScreen() {
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(Modifier.weight(1f)) {
-                Text("SkillDock", style = MaterialTheme.typography.titleMedium)
+  Column(Modifier.weight(1f)) {
+                Text("PocketCartridge", style = MaterialTheme.typography.titleMedium)
                 Text(statusText, style = MaterialTheme.typography.bodySmall)
             }
             TextButton(
@@ -585,84 +588,44 @@ private fun GemmaChatScreen() {
                             }
                             SelectionContainer { Text(message.text) }
 
-                            if (!message.isUser) {
-                                val explanation = explanations[messageIndex]
-                                val isExpanded = expandedExplanations[messageIndex] == true
-                                val isLoadingExplanation = loadingExplanations[messageIndex] == true
+                            if (!message.isUser && !message.thought.isNullOrEmpty()) {
+                                val isThoughtExpanded = expandedThoughts[messageIndex] == true
+                                // 中身はモデルが出力したthoughtチャンネルの文字列をそのまま使い、<think>で囲む。
+                                val thinkingBlock = buildString {
+                                    append("<think>\n")
+                                    append(message.thought)
+                                    if (!message.thought.endsWith("\n")) append('\n')
+                                    append("</think>")
+                                }
+
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.Start,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     TextButton(
-                                        enabled = !isBusy && !isLoadingExplanation,
                                         onClick = {
-                                            if (explanation == null) {
-                                                val question = messages.getOrNull(messageIndex - 1)
-                                                    ?.takeIf { it.isUser }?.text.orEmpty()
-                                                val answer = message.text
-                                                val explanationEngine = engine
-                                                if (explanationEngine != null) {
-                                                    loadingExplanations[messageIndex] = true
-                                                    scope.launch {
-                                                        isBusy = true
-                                                        statusText = "回答の解説を生成中..."
-                                                        try {
-                                                            val generatedExplanation = withContext(Dispatchers.IO) {
-                                                                val explanationConversation =
-                                                                    explanationEngine.createConversation()
-                                                                try {
-                                                                    explanationConversation.sendMessage(
-                                                                        "次の質問と回答について、内部の逐語的な思考過程ではなく、" +
-                                                                            "回答の根拠・判断の要点・注意点を日本語で簡潔に説明してください。" +
-                                                                            "箇条書きは最大3項目にし、確認できない内容を推測で補わないでください。\n\n" +
-                                                                            "質問:\n$question\n\n回答:\n$answer"
-                                                                    ).toString()
-                                                                } finally {
-                                                                    explanationConversation.close()
-                                                                }
-                                                            }
-                                                            explanations[messageIndex] = generatedExplanation
-                                                            expandedExplanations[messageIndex] = true
-                                                        } catch (error: Exception) {
-                                                            explanations[messageIndex] =
-                                                                "解説を生成できませんでした: ${error.message ?: error.javaClass.simpleName}"
-                                                            expandedExplanations[messageIndex] = true
-                                                        } finally {
-                                                            loadingExplanations[messageIndex] = false
-                                                            isBusy = false
-                                                            statusText = "待機中"
-                                                        }
-                                                    }
-                                                }
-                                            } else {
-                                                expandedExplanations[messageIndex] = !isExpanded
-                                            }
+                                            expandedThoughts[messageIndex] = !isThoughtExpanded
                                         }
                                     ) {
                                         Text(
-                                            when {
-                                                isLoadingExplanation -> "解説を生成中..."
-                                                explanation == null -> "解説を表示"
-                                                isExpanded -> "解説を閉じる"
-                                                else -> "解説を表示"
+                                            if (isThoughtExpanded) {
+                                                "Thinkingを閉じる"
+                                            } else {
+                                                "Thinkingを表示"
                                             }
                                         )
                                     }
-                                    if (explanation != null && !isLoadingExplanation) {
-                                        TextButton(
-                                            onClick = {
-                                                clipboard.setText(AnnotatedString(explanation))
-                                            }
-                                        ) {
-                                            Text("解説をコピー")
+                                    TextButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(thinkingBlock))
                                         }
+                                    ) {
+                                        Text("Thinkingをコピー")
                                     }
                                 }
-                                if (isLoadingExplanation) {
-                                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                                }
-                                if (isExpanded && explanation != null) {
+
+                                if (isThoughtExpanded) {
                                     Surface(
                                         modifier = Modifier.fillMaxWidth(),
                                         color = MaterialTheme.colorScheme.surface,
@@ -670,8 +633,9 @@ private fun GemmaChatScreen() {
                                     ) {
                                         SelectionContainer {
                                             Text(
-                                                explanation,
-                                                modifier = Modifier.padding(10.dp)
+                                                thinkingBlock,
+                                                modifier = Modifier.padding(10.dp),
+                                                style = MaterialTheme.typography.bodySmall
                                             )
                                         }
                                     }
@@ -718,17 +682,32 @@ private fun GemmaChatScreen() {
                                     }
                                     if (translate) prompt = activeTranslator!!.toEnglish(prompt)
                                     val conversation = activeEngine!!.createConversation()
-                                    val response = try {
-                                        conversation.sendMessage(
+                                    val (answerText, thoughtText) = try {
+                                        val responseMessage = conversation.sendMessage(
                                             prompt,
-                                            extraContext = mapOf("enable_thinking" to useThinking)
-                                        ).toString()
+                                            thinkingConfig = ThinkingConfig(
+                                                enableThinking = useThinking,
+                                                thinkingTokenBudget = if (useThinking) -1 else 0
+                                            )
+                                        )
+                                        val rawThought = if (useThinking) {
+                                            responseMessage.channels["thought"]
+                                        } else {
+                                            null
+                                        }
+                                        responseMessage.text to rawThought
                                     } finally {
                                         conversation.close()
                                     }
-                                    if (translate) translateKeepingCode(activeTranslator!!, response) else response
+                                    val finalAnswer = if (translate) {
+                                        translateKeepingCode(activeTranslator!!, answerText)
+                                    } else {
+                                        answerText
+                                    }
+                                    finalAnswer to thoughtText
                                 }
-                                messages.add(ChatMessage(false, reply))
+                                val (replyText, thoughtText) = reply
+                                messages.add(ChatMessage(false, replyText, thoughtText))
                                 statusText = "待機中"
                             } catch (e: Exception) {
                                 messages.add(ChatMessage(false, "エラー: ${e.javaClass.simpleName}: ${e.message}"))
@@ -743,7 +722,6 @@ private fun GemmaChatScreen() {
         }
     }
 }
-
 
 private fun translateKeepingCode(translator: LiteRtTranslator, text: String): String {
     val fence = "```"

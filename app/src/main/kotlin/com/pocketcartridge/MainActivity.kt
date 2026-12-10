@@ -355,7 +355,7 @@ private fun GemmaChatScreen() {
                                             .putInt("gemma_max_num_tokens", requested)
                                             .apply()
                                         if (translatorReloadError == null) {
-                                            statusText = "最大トークン数を \$requested に設定しました。"
+                                            statusText = "最大トークン数を $requested に設定しました。"
                                         } else {
                                             statusText = "最大トークン数を保存しました。翻訳モデルは再読み込みできませんでした: ${translatorReloadError.message}"
                                         }
@@ -371,7 +371,7 @@ private fun GemmaChatScreen() {
             },
             dismissButton = {
                 TextButton(enabled = !isBusy, onClick = { showMaxTokensDialog = false }) {
-                    Text("キャンセル")
+                    Text("キャンセル")/
                 }
             }
         )
@@ -380,7 +380,7 @@ private fun GemmaChatScreen() {
     if (showCartridgeDialog) {
         AlertDialog(
             onDismissRequest = { if (!isBusy) showCartridgeDialog = false },
-            title = { Text("知識カートリッジ (${activeCartridgeIds.size}${installedCartridges.size})") },
+            title = { Text("知識カートリッジ (${activeCartridgeIds.size}/${installedCartridges.size})") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

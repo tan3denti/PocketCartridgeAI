@@ -145,7 +145,7 @@ private fun GemmaChatScreen() {
         translator = newTranslator
         previousTranslator?.close()
         useTranslation = true
-        statusText = "翻訳モデル準備完了（最大トークン: \$requestedMaxNumTokens）"
+        statusText = "翻訳モデル準備完了（最大トークン: $requestedMaxNumTokens）"
     }
 
     suspend fun loadMainModel(requestedMaxNumTokens: Int = maxNumTokens): Boolean {
@@ -287,7 +287,7 @@ private fun GemmaChatScreen() {
                         statusText = "カートリッジを追加しました"
                     }
                     is CartridgeResult.Failure -> {
-                        cartridgeFeedback = "追加できませんでした: \${result.message}"
+                        cartridgeFeedback = "追加できませんでした: ${result.message}"
                         statusText = cartridgeFeedback
                     }
                 }
@@ -357,7 +357,7 @@ private fun GemmaChatScreen() {
                                         if (translatorReloadError == null) {
                                             statusText = "最大トークン数を \$requested に設定しました。"
                                         } else {
-                                            statusText = "最大トークン数を保存しました。翻訳モデルは再読み込みできませんでした: \${translatorReloadError.message}"
+                                            statusText = "最大トークン数を保存しました。翻訳モデルは再読み込みできませんでした: ${translatorReloadError.message}"
                                         }
                                         showMaxTokensDialog = false
                                     }
@@ -380,7 +380,7 @@ private fun GemmaChatScreen() {
     if (showCartridgeDialog) {
         AlertDialog(
             onDismissRequest = { if (!isBusy) showCartridgeDialog = false },
-            title = { Text("知識カートリッジ (${activeCartridgeIds.size}/${installedCartridges.size})") },
+            title = { Text("知識カートリッジ (${activeCartridgeIds.size}${installedCartridges.size})") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -460,7 +460,7 @@ private fun GemmaChatScreen() {
                     showMaxTokensDialog = true
                 }
             ) {
-                Text("上限 \$maxNumTokens")
+                Text("上限 $maxNumTokens")
             }
         }
         Row(
@@ -487,7 +487,7 @@ private fun GemmaChatScreen() {
                 enabled = !isBusy,
                 onClick = { showCartridgeDialog = true }
             ) {
-                Text("カートリッジ (\${activeCartridgeIds.size})")
+                Text("カートリッジ (${activeCartridgeIds.size})")
             }
         }
 
@@ -531,7 +531,7 @@ private fun GemmaChatScreen() {
                     Text(if (hasModel(translatorModelFile)) "翻訳モデル選択済み" else "2. 翻訳モデル（任意）")
                 }
                 OutlinedButton(enabled = !isBusy, onClick = { showCartridgeDialog = true }) {
-                    Text("カートリッジ管理 (\${installedCartridges.size})")
+                    Text("カートリッジ管理 (${installedCartridges.size})")
                 }
                 if (hasModel(mainModelFile)) {
                     Button(enabled = !isBusy, onClick = {
@@ -668,7 +668,7 @@ private fun GemmaChatScreen() {
                         val responseModeStatus = selectedResponseMode.label
                         scope.launch {
                             isBusy = true
-                            statusText = "回答生成中（\$responseModeStatus）"
+                            statusText = "回答生成中（$responseModeStatus）"
                             try {
                                 val reply = withContext(Dispatchers.IO) {
                                     var prompt = if (activeCarts.isEmpty()) {

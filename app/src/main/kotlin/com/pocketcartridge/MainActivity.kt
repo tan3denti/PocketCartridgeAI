@@ -689,15 +689,17 @@ private fun GemmaChatScreen() {
                                                 thinkingTokenBudget = if (useThinking) -1 else 0
                                             )
                                         )
-                                        val rawOutput = responseMessage.toString()
-                                        if (useThinking) {
-                                            extractThoughtIfPresent(rawOutput)
+                                        val answer = responseMessage.toString()
+                                        val thought = if (useThinking) {
+                                            responseMessage.channels["thought"]?.takeIf { it.isNotBlank() }
                                         } else {
-                                            rawOutput to null
+                                            null
                                         }
+                                        answer to thought
                                     } finally {
                                         conversation.close()
                                     }
+
                                     val finalAnswer = if (translate) {
                                         translateKeepingCode(activeTranslator!!, rawAnswer)
                                     } else {

@@ -371,7 +371,7 @@ private fun GemmaChatScreen() {
             },
             dismissButton = {
                 TextButton(enabled = !isBusy, onClick = { showMaxTokensDialog = false }) {
-                    Text("キャンセル")/
+                    Text("キャンセル")
                 }
             }
         )

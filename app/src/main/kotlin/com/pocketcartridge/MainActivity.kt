@@ -731,7 +731,7 @@ private fun GemmaChatScreen() {
                                         } else {
                                             null
                                         }
-                                        val truncated = useThinking && responseMessage.finishReason == "max_tokens"
+                                        val truncated = useThinking && readFinishReasonCompat(responseMessage) == "max_tokens"
                                         Triple(answer, thought, truncated)
                                     } finally {
                                         conversation.close()
@@ -762,6 +762,24 @@ private fun GemmaChatScreen() {
     }
 }
 
+
+/**
+ * Reads Message.finishReason when the installed LiteRT-LM version exposes it.
+ * Reflection keeps this source compatible with versions whose Message class
+ * does not yet declare the finishReason property.
+ */
+private fun readFinishReasonCompat(message: Any): String? {
+    return try {
+        val getter = message.javaClass.methods.firstOrNull {
+            it.name == "getFinishReason" && it.parameterCount == 0
+        } ?: return null
+        getter.invoke(message)?.toString()
+    } catch (_: ReflectiveOperationException) {
+        null
+    } catch (_: SecurityException) {
+        null
+    }
+}
 
 private fun translateKeepingCode(translator: LiteRtTranslator, text: String): String {
     val fence = "```"

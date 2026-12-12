@@ -88,7 +88,7 @@ object CartridgePacker {
                                 val title = if (chunks.size == 1) {
                                     document.title
                                 } else {
-                                    "${document.title} (${index + 1}/${chunks.size})"
+                                    "${document.title}（${index + 1} 番目、全 ${chunks.size} チャンク）"
                                 }
                                 title to chunk
                             }

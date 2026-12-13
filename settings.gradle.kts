@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "PocketCartridgeAI1"
+rootProject.name = "PocketCartridgeAI"
 include(":app")

@@ -6,6 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
+import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -13,11 +14,63 @@ import java.util.zip.ZipInputStream
 class CartridgeManager(private val context: Context) {
     private val cartridgesDirectory = File(context.filesDir, "cartridges").apply { mkdirs() }
 
+    private companion object {
+        // 悪意ある.pcart（ZIP爆弾・巨大ファイル）から端末を守るための上限。
+        const val MAX_PCART_BYTES = 512L * 1024 * 1024
+        const val MAX_EXTRACTED_BYTES = 512L * 1024 * 1024
+        const val MAX_ZIP_ENTRIES = 10_000
+        const val MAX_JSON_BYTES = 16L * 1024 * 1024
+
+        // cartridge_idはフォルダー名になるため、安全な文字だけに制限する。
+        val CARTRIDGE_ID_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    }
+
+    /** cartridge_idとして安全か（パス区切りや".."による脱出を防ぐ）。 */
+    private fun isValidCartridgeId(cartridgeId: String): Boolean =
+        cartridgeId.length in 1..128 &&
+            !cartridgeId.contains("..") &&
+            CARTRIDGE_ID_REGEX.matches(cartridgeId)
+
+    /**
+     * cartridge_idから保存フォルダーを解決する。
+     * 正規化後の親がcartridgesDirectoryでなければnullを返す。
+     */
+    private fun resolveCartridgeDir(cartridgeId: String): File? {
+        if (!isValidCartridgeId(cartridgeId)) return null
+        val dir = File(cartridgesDirectory, cartridgeId)
+        return if (dir.canonicalFile.parentFile == cartridgesDirectory.canonicalFile) dir else null
+    }
+
+    /** 上限を超えたら例外を投げながらコピーする（巨大ファイルの取り込み防止）。 */
+    private fun copyWithLimit(source: InputStream, output: OutputStream, maxBytes: Long): Long {
+        val buffer = ByteArray(8192)
+        var total = 0L
+        while (true) {
+            val count = source.read(buffer)
+            if (count == -1) break
+            total += count
+            if (total > maxBytes) {
+                throw SecurityException("ファイルサイズが上限（${maxBytes / (1024 * 1024)}MB）を超えています")
+            }
+            output.write(buffer, 0, count)
+        }
+        return total
+    }
+
+    /** サイズ上限を確認してからJSON等のテキストを読む（巨大readText防止）。 */
+    private fun readTextLimited(file: File, maxBytes: Long = MAX_JSON_BYTES): String {
+        if (file.length() > maxBytes) {
+            throw SecurityException("${file.name} が大きすぎます（上限${maxBytes / (1024 * 1024)}MB）")
+        }
+        return file.readText()
+    }
+
     fun install(source: InputStream, expectedId: String? = null): CartridgeResult {
         val tempZip = File.createTempFile("cartridge_", ".pcart", context.cacheDir)
         var extractionRoot: File? = null
         return try {
-            tempZip.outputStream().use { output -> source.copyTo(output) }
+            // 取り込みコピーにも上限を設ける。
+            tempZip.outputStream().use { output -> copyWithLimit(source, output, MAX_PCART_BYTES) }
             extractionRoot = File(cartridgesDirectory, "tmp_${System.currentTimeMillis()}").apply { mkdirs() }
             unzipSafely(tempZip, extractionRoot)
 
@@ -29,7 +82,11 @@ class CartridgeManager(private val context: Context) {
             if (!promptsFile.isFile) return CartridgeResult.Failure("prompts.json がありません")
             if (!knowledgeFile.isFile) return CartridgeResult.Failure("knowledge.db がありません")
 
-            val manifest = parseManifest(JSONObject(manifestFile.readText()))
+            val manifest = parseManifest(JSONObject(readTextLimited(manifestFile)))
+            // manifest内のIDがフォルダー名として安全か必ず検証する。
+            if (!isValidCartridgeId(manifest.cartridgeId)) {
+                return CartridgeResult.Failure("不正なカートリッジIDです: ${manifest.cartridgeId}")
+            }
             if (expectedId != null && manifest.cartridgeId != expectedId) {
                 return CartridgeResult.Failure("カートリッジIDが一致しません: ${manifest.cartridgeId}")
             }
@@ -43,14 +100,15 @@ class CartridgeManager(private val context: Context) {
 
             validateKnowledgeDatabase(knowledgeFile)
 
-            val target = File(cartridgesDirectory, manifest.cartridgeId)
+            val target = resolveCartridgeDir(manifest.cartridgeId)
+                ?: return CartridgeResult.Failure("不正なカートリッジIDです: ${manifest.cartridgeId}")
             if (target.exists()) target.deleteRecursively()
             if (!extractionRoot.renameTo(target)) extractionRoot.copyRecursively(target, overwrite = true)
 
             CartridgeResult.Success(
                 Cartridge(
                     manifest,
-                    JSONObject(File(target, "prompts.json").readText()),
+                    JSONObject(readTextLimited(File(target, "prompts.json"))),
                     File(target, "knowledge.db"),
                     target,
                 ),
@@ -64,14 +122,19 @@ class CartridgeManager(private val context: Context) {
     }
 
     fun loadInstalled(cartridgeId: String): CartridgeResult {
-        val dir = File(cartridgesDirectory, cartridgeId)
+        // ID検証を通らないパスは読まない。
+        val dir = resolveCartridgeDir(cartridgeId)
+            ?: return CartridgeResult.Failure("不正なカートリッジIDです: $cartridgeId")
         if (!dir.isDirectory) return CartridgeResult.Failure("インストール済みカートリッジが見つかりません")
 
         return try {
             val manifestFile = File(dir, "manifest.json")
             val promptsFile = File(dir, "prompts.json")
             val knowledgeFile = File(dir, "knowledge.db")
-            val manifest = parseManifest(JSONObject(manifestFile.readText()))
+            val manifest = parseManifest(JSONObject(readTextLimited(manifestFile)))
+            if (manifest.cartridgeId != cartridgeId) {
+                return CartridgeResult.Failure("カートリッジIDが一致しません: ${manifest.cartridgeId}")
+            }
 
             verifyHash("prompts.json", promptsFile, manifest.promptsHash)?.let {
                 return CartridgeResult.Failure(it)
@@ -82,7 +145,7 @@ class CartridgeManager(private val context: Context) {
             validateKnowledgeDatabase(knowledgeFile)
 
             CartridgeResult.Success(
-                Cartridge(manifest, JSONObject(promptsFile.readText()), knowledgeFile, dir),
+                Cartridge(manifest, JSONObject(readTextLimited(promptsFile)), knowledgeFile, dir),
             )
         } catch (error: Exception) {
             CartridgeResult.Failure("カートリッジの読み込みに失敗しました: ${error.message ?: error.javaClass.simpleName}", error)
@@ -90,6 +153,7 @@ class CartridgeManager(private val context: Context) {
     }
 
     // FTS5に依存せず、全Android標準SQLiteで動くLIKE検索。
+    // 候補を多めに取得し、Kotlin側でマッチ数とタイトル一致により順位付けする。
     fun searchKnowledge(cartridge: Cartridge, query: String, limit: Int = 8): List<KnowledgeEntry> {
         val terms = makeSearchTerms(query)
         if (terms.isEmpty() || limit <= 0) return emptyList()
@@ -100,13 +164,13 @@ class CartridgeManager(private val context: Context) {
             SQLiteDatabase.OPEN_READONLY,
         )
 
-        return try {
+        val candidates = try {
             val where = terms.joinToString(" OR ") { "(title LIKE ? ESCAPE '!' OR content LIKE ? ESCAPE '!')" }
             val sql = """
                 SELECT id, title, content, source, license
                 FROM knowledge
                 WHERE $where
-                ORDER BY CASE WHEN title LIKE ? ESCAPE '!' THEN 0 ELSE 1 END, id DESC
+                ORDER BY id DESC
                 LIMIT ?
             """.trimIndent()
 
@@ -116,8 +180,8 @@ class CartridgeManager(private val context: Context) {
                 args.add(pattern)
                 args.add(pattern)
             }
-            args.add(likePattern(terms.first()))
-            args.add(limit.toString())
+            // スコアリングで絞るため、候補は必要数の8倍（最大200件）まで取る。
+            args.add(minOf(limit * 8, 200).toString())
 
             database.rawQuery(sql, args.toTypedArray()).use { cursor ->
                 buildKnowledgeEntries(cursor)
@@ -125,6 +189,36 @@ class CartridgeManager(private val context: Context) {
         } finally {
             database.close()
         }
+
+        // 検索語のマッチ数（タイトル一致は重く）でスコアリングする。
+        val scored = candidates.map { entry ->
+            var score = 0
+            var matchedTerms = 0
+            var titleMatched = false
+            for (term in terms) {
+                val inTitle = entry.title.contains(term, ignoreCase = true)
+                val inContent = entry.content.contains(term, ignoreCase = true)
+                if (inTitle || inContent) matchedTerms++
+                if (inTitle) {
+                    titleMatched = true
+                    score += 3
+                }
+                if (inContent) score += 1
+            }
+            Triple(entry, score, matchedTerms to titleMatched)
+        }
+        return scored
+            .filter { (_, score, matched) ->
+                // 関連度が極端に低いもの（語が多いのに1語しか当たらずタイトルにも無い）は落とす。
+                score > 0 && (terms.size < 4 || matched.first >= 2 || matched.second)
+            }
+            .sortedWith(
+                compareByDescending<Triple<KnowledgeEntry, Int, Pair<Int, Boolean>>> { it.second }
+                    .thenByDescending { it.third.first }
+                    .thenByDescending { it.first.id.toIntOrNull() ?: 0 }
+            )
+            .take(limit)
+            .map { it.first }
     }
 
     fun knowledgeOverview(cartridge: Cartridge): String {
@@ -227,12 +321,13 @@ class CartridgeManager(private val context: Context) {
     }
 
     fun delete(cartridgeId: String): Boolean {
-        val dir = File(cartridgesDirectory, cartridgeId)
+        // ID検証を通らないパスは削除しない（任意フォルダー削除の防止）。
+        val dir = resolveCartridgeDir(cartridgeId) ?: return false
         return !dir.exists() || dir.deleteRecursively()
     }
 
     fun installedIds(): List<String> =
-        cartridgesDirectory.listFiles()?.filter { it.isDirectory && !it.name.startsWith("tmp_") }?.map { it.name } ?: emptyList()
+        cartridgesDirectory.listFiles()?.filter { it.isDirectory && isValidCartridgeId(it.name) }?.map { it.name } ?: emptyList()
 
     private fun validateKnowledgeDatabase(file: File) {
         val database = SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
@@ -243,27 +338,69 @@ class CartridgeManager(private val context: Context) {
         }
     }
 
+    /**
+     * 質問文から検索語を抽出する。
+     * 漢字・カタカナ・英数字の連続（ラン）だけを拾い、ひらがなの助詞などの
+     * ノイズを避ける。漢字ランは全体＋2文字グラム、カタカナ・英数字は全体を語にする。
+     */
     private fun makeSearchTerms(query: String): List<String> {
         val normalized = query.trim()
         if (normalized.isEmpty()) return emptyList()
 
+        // 文字種の分類。ひらがなは助詞が多いため原則として区切り扱いにする。
+        fun charClass(c: Char): Int = when {
+            c in '\u3400'..'\u9fff' || c == '\u3005' -> 1 // 漢字・々
+            c in '\u30a1'..'\u30ff' && c != '\u30fb' -> 2 // カタカナ（・は除く）
+            c.isLetterOrDigit() && c.code < 128 -> 3 // ASCII英数字
+            else -> 0
+        }
+
         val terms = linkedSetOf<String>()
-        val tokens = normalized.split(Regex("\\s+")).filter { it.isNotBlank() }
-        for (token in tokens) {
-            val isCjk = token.any { char ->
-                char in '\u3040'..'\u30ff' || char in '\u3400'..'\u9fff'
+        var index = 0
+        while (index < normalized.length && terms.size < 32) {
+            val cls = charClass(normalized[index])
+            if (cls == 0) {
+                index++
+                continue
             }
-            if (isCjk && token.length > 2) {
-                for (index in 0 until token.length - 1) {
-                    terms.add(token.substring(index, index + 2))
-                    if (terms.size >= 12) return terms.toList()
+            var end = index
+            while (end < normalized.length && charClass(normalized[end]) == cls) end++
+            val run = normalized.substring(index, end)
+            when (cls) {
+                1 -> {
+                    // 漢字ラン: 全体と2文字グラムの両方を検索語にする。
+                    if (run.length >= 2) terms.add(run)
+                    if (run.length == 1) terms.add(run)
+                    if (run.length > 2) {
+                        for (i in 0 until run.length - 1) {
+                            terms.add(run.substring(i, i + 2))
+                            if (terms.size >= 32) break
+                        }
+                    }
+                }
+                else -> {
+                    // カタカナ・英数字ランは全体を1語にする（1文字の英数字はノイズなので除く）。
+                    if (run.length >= 2 || cls == 2) terms.add(run)
+                }
+            }
+            index = end
+        }
+
+        if (terms.isNotEmpty()) return terms.take(32)
+
+        // ひらがなだけの質問など、ランが取れない場合は従来どおり2文字グラムに落とす。
+        val fallback = linkedSetOf<String>()
+        for (token in normalized.split(Regex("\\s+")).filter { it.isNotBlank() }) {
+            if (token.length > 2) {
+                for (i in 0 until token.length - 1) {
+                    fallback.add(token.substring(i, i + 2))
+                    if (fallback.size >= 32) return fallback.toList()
                 }
             } else {
-                terms.add(token)
-                if (terms.size >= 12) return terms.toList()
+                fallback.add(token)
             }
         }
-        return terms.toList()
+        return fallback.take(32)
     }
 
     private fun likePattern(term: String): String =
@@ -307,8 +444,19 @@ class CartridgeManager(private val context: Context) {
 
         ZipInputStream(zip.inputStream().buffered()).use { input ->
             var entry: ZipEntry?
+            var entryCount = 0
+            var extractedBytes = 0L
+            val seenNames = mutableSetOf<String>()
             while (input.nextEntry.also { entry = it } != null) {
                 val zipEntry = entry ?: continue
+                // エントリ数・重複・展開後合計サイズに上限を設ける（ZIP爆弾対策）。
+                entryCount++
+                if (entryCount > MAX_ZIP_ENTRIES) {
+                    throw SecurityException("ZIPのエントリ数が上限（$MAX_ZIP_ENTRIES）を超えています")
+                }
+                if (!seenNames.add(zipEntry.name)) {
+                    throw SecurityException("ZIPに重複エントリがあります: ${zipEntry.name}")
+                }
                 val output = File(destination, zipEntry.name)
                 val outputCanonical = output.canonicalFile
 
@@ -323,7 +471,13 @@ class CartridgeManager(private val context: Context) {
                 }
 
                 output.parentFile?.mkdirs()
-                output.outputStream().use { outputStream -> input.copyTo(outputStream) }
+                output.outputStream().use { outputStream ->
+                    extractedBytes += copyWithLimit(
+                        input,
+                        outputStream,
+                        MAX_EXTRACTED_BYTES - extractedBytes,
+                    )
+                }
                 input.closeEntry()
             }
         }

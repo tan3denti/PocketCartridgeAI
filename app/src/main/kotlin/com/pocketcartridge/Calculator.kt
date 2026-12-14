@@ -11,7 +11,6 @@ import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.log10
 import kotlin.math.pow
-import kotlin.math.round
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
@@ -30,6 +29,12 @@ object Calculator {
 
     class CalcException(message: String) : Exception(message)
 
+    // 代入を禁止する定数名。
+    private val CONSTANTS = setOf("pi", "e", "tau")
+
+    // 再帰下降パーサーのネスト上限。
+    private const val MAX_DEPTH = 200
+
     /** Evaluates each non-empty line; returns "line = value" strings. */
     fun evaluateBlock(block: String): List<String> {
         val variables = mutableMapOf<String, Double>()
@@ -38,14 +43,25 @@ object Calculator {
             val line = rawLine.trim().trimEnd(';')
             if (line.isEmpty() || line.startsWith("#") || line.startsWith("//")) continue
             val assignment = Regex("""^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$""").matchEntire(line)
-            if (assignment != null) {
-                val name = assignment.groupValues[1]
-                val value = evaluate(assignment.groupValues[2], variables)
-                variables[name] = value
-                results.add("$name = ${format(value)}")
-            } else {
-                val value = evaluate(line, variables)
-                results.add("$line = ${format(value)}")
+            try {
+                if (assignment != null) {
+                    val name = assignment.groupValues[1]
+                    // 定数名への代入は、表示と実際の値が食い違うためエラーにする。
+                    if (name in CONSTANTS) {
+                        throw CalcException("定数 $name には代入できません")
+                    }
+                    val value = evaluate(assignment.groupValues[2], variables)
+                    variables[name] = value
+                    results.add("$name = ${format(value)}")
+                } else {
+                    val value = evaluate(line, variables)
+                    results.add("$line = ${format(value)}")
+                }
+            } catch (e: CalcException) {
+                // 1行のエラーで成功済みの行まで消さないよう、行ごとに記録して続ける。
+                results.add("$line → エラー: ${e.message}")
+            } catch (e: StackOverflowError) {
+                results.add("$line → エラー: 式が深すぎます")
             }
         }
         return results
@@ -65,12 +81,16 @@ object Calculator {
     }
 
     fun format(value: Double): String {
-        return if (value == floor(value) && abs(value) < 1e15) {
-            value.toLong().toString()
-        } else {
-            // Trim trailing zeros from a fixed-point rendering.
-            String.format(java.util.Locale.US, "%.10f", value).trimEnd('0').trimEnd('.')
+        if (value == floor(value) && abs(value) < 1e15) {
+            return value.toLong().toString()
         }
+        // 小さい数・大きい数でも精度が落ちないよう有効数字10桁（%.10g相当）で表示する。
+        val rendered = String.format(java.util.Locale.US, "%.10g", value)
+        // %gが残す末尾のゼロを、指数部を壊さずに取り除く。
+        val exponentIndex = rendered.indexOf('e')
+        val mantissa = if (exponentIndex >= 0) rendered.substring(0, exponentIndex) else rendered
+        val exponent = if (exponentIndex >= 0) rendered.substring(exponentIndex) else ""
+        return mantissa.trimEnd('0').trimEnd('.') + exponent
     }
 
     private class Parser(
@@ -79,6 +99,22 @@ object Calculator {
     ) {
         var pos = 0
             private set
+
+        // 深いネストによるStackOverflowErrorを防ぐための再帰深度。
+        private var depth = 0
+
+        private inline fun <T> withDepth(block: () -> T): T {
+            depth++
+            if (depth > MAX_DEPTH) {
+                depth--
+                throw CalcException("式のネストが深すぎます")
+            }
+            try {
+                return block()
+            } finally {
+                depth--
+            }
+        }
 
         fun atEnd(): Boolean = pos >= text.length
 
@@ -108,19 +144,19 @@ object Calculator {
         }
 
         private fun parseTerm(): Double {
-            var value = parsePower()
+            var value = parseUnary()
             while (true) {
                 when (peek()) {
-                    '*' -> { pos++; value *= parsePower() }
+                    '*' -> { pos++; value *= parseUnary() }
                     '/' -> {
                         pos++
-                        val divisor = parsePower()
+                        val divisor = parseUnary()
                         if (divisor == 0.0) throw CalcException("0で割れません")
                         value /= divisor
                     }
                     '%' -> {
                         pos++
-                        val divisor = parsePower()
+                        val divisor = parseUnary()
                         if (divisor == 0.0) throw CalcException("0で割れません")
                         value %= divisor
                     }
@@ -129,11 +165,13 @@ object Calculator {
             }
         }
 
+        // 単項マイナスはべき乗より弱くする（-2^2 = -(2^2) = -4）。
+        // 指数側はparseUnaryを通すので 2^-2 も書ける。^は右結合。
         private fun parsePower(): Double {
-            val base = parseUnary()
+            val base = parsePrimary()
             return if (peek() == '^') {
                 pos++
-                base.pow(parsePower()) // right-associative
+                withDepth { base.pow(parseUnary()) }
             } else {
                 base
             }
@@ -141,9 +179,9 @@ object Calculator {
 
         private fun parseUnary(): Double {
             return when (peek()) {
-                '-' -> { pos++; -parseUnary() }
-                '+' -> { pos++; parseUnary() }
-                else -> parsePrimary()
+                '-' -> { pos++; withDepth { -parseUnary() } }
+                '+' -> { pos++; withDepth { parseUnary() } }
+                else -> parsePower()
             }
         }
 
@@ -152,7 +190,7 @@ object Calculator {
             return when {
                 c == '(' -> {
                     pos++
-                    val value = parseExpression()
+                    val value = withDepth { parseExpression() }
                     expect(')')
                     value
                 }
@@ -168,7 +206,8 @@ object Calculator {
             while (pos < text.length) {
                 val c = text[pos]
                 when {
-                    c.isDigit() || c == '_' || c == ',' -> pos++
+                    // カンマは関数の引数区切りなので数値に含めない（桁区切りは禁止）。
+                    c.isDigit() || c == '_' -> pos++
                     c == '.' && !seenDot -> { seenDot = true; pos++ }
                     (c == 'e' || c == 'E') && pos > start -> {
                         // Scientific notation, only if digits follow.
@@ -184,7 +223,7 @@ object Calculator {
                     else -> break
                 }
             }
-            val raw = text.substring(start, pos).replace("_", "").replace(",", "")
+            val raw = text.substring(start, pos).replace("_", "")
             return raw.toDoubleOrNull() ?: throw CalcException("数値として読めません: $raw")
         }
 
@@ -195,11 +234,14 @@ object Calculator {
             if (peek() == '(') {
                 pos++
                 val args = mutableListOf<Double>()
-                if (peek() != ')') {
-                    args.add(parseExpression())
-                    while (peek() == ',') {
-                        pos++
+                // 関数の入れ子も再帰深度の上限で守る。
+                withDepth {
+                    if (peek() != ')') {
                         args.add(parseExpression())
+                        while (peek() == ',') {
+                            pos++
+                            args.add(parseExpression())
+                        }
                     }
                 }
                 expect(')')
@@ -225,7 +267,8 @@ object Calculator {
                 "abs" -> abs(one())
                 "floor" -> floor(one())
                 "ceil" -> ceil(one())
-                "round" -> round(one())
+                // 銀行丸めではなく一般的な四捨五入にする（負数も -2.5 → -2 と自然に丸まる）。
+                "round" -> floor(one() + 0.5)
                 "sin" -> sin(one())
                 "cos" -> cos(one())
                 "tan" -> tan(one())

@@ -281,6 +281,8 @@ object Calculator {
                 "min" -> args.minOrNull() ?: throw CalcException("min には引数が必要です")
                 "max" -> args.maxOrNull() ?: throw CalcException("max には引数が必要です")
                 "pow" -> two().let { (a, b) -> a.pow(b) }
+                // モデルがPython風に print(x) と書くことがあるため、そのまま値を返す。
+                "print" -> one()
                 else -> throw CalcException("未対応の関数です: $name")
             }
         }

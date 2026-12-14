@@ -40,8 +40,10 @@ object Calculator {
         val variables = mutableMapOf<String, Double>()
         val results = mutableListOf<String>()
         for (rawLine in block.lines()) {
-            val line = rawLine.trim().trimEnd(';')
-            if (line.isEmpty() || line.startsWith("#") || line.startsWith("//")) continue
+            // 行末の # コメントは落とす（calc内に文字列は無いので # 以降は常にコメント）。
+            // モデルが書きがちな × ÷ − や全角数字もASCIIに寄せる。
+            val line = normalize(rawLine.substringBefore('#')).trim().trimEnd(';')
+            if (line.isEmpty() || line.startsWith("//")) continue
             val assignment = Regex("""^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$""").matchEntire(line)
             try {
                 if (assignment != null) {
@@ -66,6 +68,18 @@ object Calculator {
         }
         return results
     }
+
+    private fun normalize(text: String): String = text.map { c ->
+        when (c) {
+            in '０'..'９' -> '0' + (c - '０')
+            '．' -> '.'
+            '×', '✕', '＊' -> '*'
+            '÷', '／' -> '/'
+            '−', '－' -> '-'
+            '＋' -> '+'
+            else -> c
+        }
+    }.joinToString("")
 
     fun evaluate(expression: String, variables: Map<String, Double> = emptyMap()): Double {
         val parser = Parser(expression, variables)
@@ -149,10 +163,12 @@ object Calculator {
                 when (peek()) {
                     '*' -> { pos++; value *= parseUnary() }
                     '/' -> {
-                        pos++
+                        // Python風の切り捨て除算 // も受ける（商と余りの質問でモデルが書きがち）。
+                        val floorDiv = text.getOrNull(pos + 1) == '/'
+                        pos += if (floorDiv) 2 else 1
                         val divisor = parseUnary()
                         if (divisor == 0.0) throw CalcException("0で割れません")
-                        value /= divisor
+                        value = if (floorDiv) floor(value / divisor) else value / divisor
                     }
                     '%' -> {
                         pos++
@@ -169,8 +185,10 @@ object Calculator {
         // 指数側はparseUnaryを通すので 2^-2 も書ける。^は右結合。
         private fun parsePower(): Double {
             val base = parsePrimary()
-            return if (peek() == '^') {
-                pos++
+            // Python風の ** もべき乗として受ける（^ と同じ優先順位・右結合）。
+            val isPow = peek() == '^' || (peek() == '*' && text.getOrNull(pos + 1) == '*')
+            return if (isPow) {
+                pos += if (text[pos] == '*') 2 else 1
                 withDepth { base.pow(parseUnary()) }
             } else {
                 base
@@ -230,7 +248,15 @@ object Calculator {
         private fun parseIdentifier(): Double {
             val start = pos
             while (pos < text.length && (text[pos].isLetterOrDigit() || text[pos] == '_')) pos++
-            val name = text.substring(start, pos)
+            var name = text.substring(start, pos)
+            // math.sqrt / math.pi のようなPython風の接頭辞は落とす。
+            if (name == "math" && peek() == '.') {
+                pos++
+                skipSpaces()
+                val subStart = pos
+                while (pos < text.length && (text[pos].isLetterOrDigit() || text[pos] == '_')) pos++
+                name = text.substring(subStart, pos)
+            }
             if (peek() == '(') {
                 pos++
                 val args = mutableListOf<Double>()
@@ -268,7 +294,16 @@ object Calculator {
                 "floor" -> floor(one())
                 "ceil" -> ceil(one())
                 // 銀行丸めではなく一般的な四捨五入にする（負数も -2.5 → -2 と自然に丸まる）。
-                "round" -> floor(one() + 0.5)
+                "round" -> if (args.size == 2) {
+                    // Python風 round(x, n): 小数第n位で四捨五入。
+                    val factor = 10.0.pow(args[1])
+                    floor(args[0] * factor + 0.5) / factor
+                } else {
+                    floor(one() + 0.5)
+                }
+                // Python風の型変換も受ける。int は0方向への切り捨て。
+                "int", "trunc" -> one().let { if (it >= 0) floor(it) else ceil(it) }
+                "float" -> one()
                 "sin" -> sin(one())
                 "cos" -> cos(one())
                 "tan" -> tan(one())

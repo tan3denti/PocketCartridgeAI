@@ -718,8 +718,9 @@ private fun GemmaChatScreen() {
                                         // 既知の定数を「情報不足」として計算放棄しないための指示。
                                         appendLine("For questions involving well-known constants or distances (for example, the distance to the Moon), use standard approximate values instead of saying the information is missing.")
                                         appendLine("If some details are ambiguous, state a reasonable assumption explicitly and still give a calculated answer. Do not end with only saying it is impossible to calculate.")
-                                        // 実際にPythonは実行できないので、計算手順を疑似コードで書かせて検算させる。
-                                        append("For calculations, first write the steps as short Python-style pseudocode with units (for example: distance_cm = 384400 * 1000 * 100), check the unit conversion, then give the final answer.")
+                                        // 計算はアプリ側の計算機（Calculator）で検算する。
+                                        appendLine("For calculations, include a fenced code block tagged calc with one assignment per line, including unit conversions (for example: distance_cm = 384400 * 1000 * 100). The app evaluates the calc block with a calculator and appends the verified results, so do not do arithmetic only in your head.")
+                                        append("Supported in calc blocks: + - * / % ^, parentheses, variables, pi, e, sqrt, abs, floor, ceil, round, sin, cos, tan, log, log10, exp, min, max, pow.")
                                     }
                                     if (translate) prompt = activeTranslator!!.toEnglish(prompt)
 
@@ -751,7 +752,8 @@ private fun GemmaChatScreen() {
                                     }
                                     Triple(finalAnswer, rawThought, wasTruncated)
                                 }
-                                val (replyText, thoughtText, wasTruncated) = reply
+                                val (rawReplyText, thoughtText, wasTruncated) = reply
+                                val replyText = appendCalcVerification(rawReplyText)
                                 runCatching { conversationMemoryManager.saveTurn(userMessage, replyText) }
                                 messages.add(ChatMessage(false, replyText, thoughtText, wasTruncated))
                                 statusText = "待機中"
@@ -794,4 +796,26 @@ private fun translateKeepingCode(translator: LiteRtTranslator, text: String): St
         if (index % 2 == 1) fence + part + fence
         else if (part.isBlank()) part else translator.toJapanese(part)
     }.joinToString("")
+}
+
+/**
+ * Finds ```calc blocks in the model reply, evaluates them with [Calculator],
+ * and appends the verified results so arithmetic can be checked at a glance.
+ */
+private fun appendCalcVerification(text: String): String {
+    val blockRegex = Regex("```calc\\s*\\n(.*?)```", RegexOption.DOT_MATCHES_ALL)
+    val blocks = blockRegex.findAll(text).toList()
+    if (blocks.isEmpty()) return text
+    val verified = StringBuilder()
+    for (block in blocks) {
+        try {
+            for (line in Calculator.evaluateBlock(block.groupValues[1])) {
+                verified.appendLine(line)
+            }
+        } catch (e: Calculator.CalcException) {
+            verified.appendLine("計算エラー: ${e.message}")
+        }
+    }
+    if (verified.isBlank()) return text
+    return text.trimEnd() + "\n\n---\n計算機による検算:\n" + verified.toString().trimEnd()
 }

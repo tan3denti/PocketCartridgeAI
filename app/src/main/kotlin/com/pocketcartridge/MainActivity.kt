@@ -700,9 +700,58 @@ private fun GemmaChatScreen() {
                                     val requestPrompt = if (activeCarts.isEmpty()) {
                                         userMessage
                                     } else {
-                                        activeCarts.joinToString("\n\n") { cartridge ->
-                                            val entries = cartridgeManager.searchKnowledge(cartridge, userMessage)
-                                            cartridgeManager.buildPrompt(cartridge, userMessage, entries)
+                                        // カートリッジ横断で知識を統合し、質問文の重複を避ける。
+                                        // 各カートリッジ内の順位（index）が小さいものを優先する。
+                                        val ranked = activeCarts.flatMapIndexed { cartIndex, cartridge ->
+                                            cartridgeManager.searchKnowledge(cartridge, userMessage)
+                                                .mapIndexed { entryIndex, entry ->
+                                                    Triple(cartridge, entry, entryIndex * 100 + cartIndex)
+                                                }
+                                        }.sortedBy { it.third }
+
+                                        // 知識に使う文字数の上限。日本語は概ね1文字≒1トークンとして、
+                                        // 全体の約40%相当を知識に割り当てる概算。
+                                        val knowledgeCharBudget =
+                                            (maxTokensForMemory * 2 / 5).coerceAtLeast(500)
+                                        val seen = mutableSetOf<String>()
+                                        val selected = mutableListOf<KnowledgeEntry>()
+                                        var usedChars = 0
+                                        for ((cartridge, entry, _) in ranked) {
+                                            // 同じ知識が複数カートリッジに入っていても1回だけ使う。
+                                            val dedupKey = entry.title.lowercase() + "|" +
+                                                entry.content.replace(Regex("\\s+"), " ").take(200)
+                                            if (!seen.add(dedupKey)) continue
+                                            val annotated = entry.copy(
+                                                source = "${cartridge.manifest.name} / ${entry.source}"
+                                            )
+                                            val entryChars = annotated.title.length +
+                                                annotated.content.length + annotated.source.length + 16
+                                            if (usedChars + entryChars <= knowledgeCharBudget) {
+                                                selected.add(annotated)
+                                                usedChars += entryChars
+                                            } else if (selected.isEmpty()) {
+                                                // 最上位の知識だけでも入るよう、本文を切り詰めて入れる。
+                                                val room = (knowledgeCharBudget - 16 -
+                                                    annotated.title.length - annotated.source.length)
+                                                    .coerceAtLeast(0)
+                                                if (room > 0) {
+                                                    selected.add(
+                                                        annotated.copy(content = annotated.content.take(room))
+                                                    )
+                                                }
+                                                break
+                                            }
+                                            // 予算超過分は順位の後ろから落とす（ここでは単に採用しない）。
+                                        }
+                                        if (selected.isEmpty()) {
+                                            userMessage
+                                        } else {
+                                            // テンプレートは先頭カートリッジのものを使い、質問は1回だけ含める。
+                                            cartridgeManager.buildPrompt(
+                                                activeCarts.first(),
+                                                userMessage,
+                                                selected
+                                            )
                                         }
                                     }
                                     var prompt = buildString {
@@ -720,7 +769,9 @@ private fun GemmaChatScreen() {
                                         appendLine("If some details are ambiguous, state a reasonable assumption explicitly and still give a calculated answer. Do not end with only saying it is impossible to calculate.")
                                         // 計算はアプリ側の計算機（Calculator）で検算する。
                                         appendLine("For calculations, include a fenced code block tagged calc with one assignment per line, including unit conversions (for example: distance_cm = 384400 * 1000 * 100). The app evaluates the calc block with a calculator and appends the verified results, so do not do arithmetic only in your head.")
-                                        append("Supported in calc blocks: + - * / % ^, parentheses, variables, pi, e, sqrt, abs, floor, ceil, round, sin, cos, tan, log, log10, exp, min, max, pow.")
+                                        // 計算機が誤読しやすい書き方を避けさせる指示。
+                                        appendLine("In calc blocks: do not use thousands separators (write 384400, not 384,400; commas are only for separating function arguments). Always write * explicitly (2 * pi, not 2pi). Angles for sin/cos/tan are in radians. log and ln are natural logarithms; use log10 for base 10. Variable names must be ASCII letters, digits and underscores, and pi/e/tau are constants that cannot be assigned.")
+                                        append("Supported in calc blocks: + - * / % ^, parentheses, variables, pi, e, tau, sqrt, abs, floor, ceil, round, sin, cos, tan, asin, acos, atan, log, ln, log10, exp, min, max, pow.")
                                     }
                                     if (translate) prompt = activeTranslator!!.toEnglish(prompt)
 
@@ -814,6 +865,9 @@ private fun appendCalcVerification(text: String): String {
             }
         } catch (e: Calculator.CalcException) {
             verified.appendLine("計算エラー: ${e.message}")
+        } catch (e: StackOverflowError) {
+            // 異常に深い式でもアプリを落とさない。
+            verified.appendLine("計算エラー: 式が深すぎます")
         }
     }
     if (verified.isBlank()) return text

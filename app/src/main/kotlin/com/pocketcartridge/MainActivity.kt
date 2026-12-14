@@ -266,7 +266,7 @@ private fun GemmaChatScreen() {
                         statusText = "カートリッジ作成・追加完了"
                     }
                     is CartridgeResult.Failure -> {
-                        cartridgeFeedback = "追加できませんでした: ${installed.message} $downloadsNote"
+                        cartridgeFeedback = "追加できませんでした: \${installed.message}"
                         statusText = cartridgeFeedback
                     }
                 }
@@ -793,9 +793,17 @@ private fun GemmaChatScreen() {
                                         appendLine("If some details are ambiguous, state a reasonable assumption explicitly and still give a calculated answer. Do not end with only saying it is impossible to calculate.")
                                         // 計算はアプリ側の計算機（Calculator）で検算する。
                                         appendLine("For calculations, include a fenced code block tagged calc with one assignment per line, including unit conversions (for example: distance_cm = 384400 * 1000 * 100). The app evaluates the calc block with a calculator and appends the verified results, so do not do arithmetic only in your head.")
-                                        // 計算機が誤読しやすい書き方を避けさせる指示。
-                                        appendLine("In calc blocks: do not use thousands separators (write 384400, not 384,400; commas are only for separating function arguments). Always write * explicitly (2 * pi, not 2pi). Angles for sin/cos/tan are in radians. log and ln are natural logarithms; use log10 for base 10. Variable names must be ASCII letters, digits and underscores, and pi/e/tau are constants that cannot be assigned.")
-                                        append("Supported in calc blocks: + - * / % ^, parentheses, variables, pi, e, tau, sqrt, abs, floor, ceil, round, sin, cos, tan, asin, acos, atan, log, ln, log10, exp, min, max, pow.")
+                                        // calcブロックの文法を明示する。Python風記法も計算機側で受け付ける。
+                                        appendLine("Calc block grammar: one statement per line, either 'name = expression' or a bare expression. Variable names are ASCII letters, digits and underscores; pi, e and tau are constants and cannot be assigned. Numbers are plain decimals or scientific notation (1.5e3); do not use thousands separators (write 384400, not 384,400; commas only separate function arguments). Always write * explicitly (2 * pi, not 2pi).")
+                                        appendLine("Operators: + - * / % (remainder), // (floor division, for quotients), ^ or ** (power, right-associative), parentheses, unary minus. Functions: sqrt, abs, floor, ceil, round(x) or round(x, digits), int, float, sin, cos, tan, asin, acos, atan, log, ln, log10, exp, min, max, pow, print. Angles are in radians; log and ln are natural logarithms, use log10 for base 10. A # starts a comment. math.sqrt style prefixes and full-width digits are also accepted.")
+                                        appendLine("Example calc block:")
+                                        appendLine("```calc")
+                                        appendLine("dividend = 473839")
+                                        appendLine("divisor = 3")
+                                        appendLine("quotient = dividend // divisor")
+                                        appendLine("remainder = dividend % divisor")
+                                        appendLine("```")
+                                        append("The calc block is hidden from the user and only the verified results are shown, so after the block write the final answer in plain words using those results. Do not repeat the calc block or its lines outside it.")
                                     }
                                     if (translate) prompt = activeTranslator!!.toEnglish(prompt)
 
@@ -895,5 +903,10 @@ private fun appendCalcVerification(text: String): String {
         }
     }
     if (verified.isBlank()) return text
-    return text.trimEnd() + "\n\n---\n計算機による検算:\n" + verified.toString().trimEnd()
+    // calcブロック自体は計算過程なので表示から隠し、検算結果だけを見せる。
+    val stripped = blockRegex.replace(text, "")
+        .replace(Regex("\n{3,}"), "\n\n")
+        .trim()
+    val verification = "---\n計算機による検算:\n" + verified.toString().trimEnd()
+    return if (stripped.isEmpty()) verification else stripped + "\n\n" + verification
 }

@@ -245,6 +245,15 @@ private fun GemmaChatScreen() {
             cartridgeFeedback = "選択したフォルダーを読み込んでいます..."
             try {
                 val result = withContext(Dispatchers.IO) { CartridgePacker.packFromTreeUri(context, uri) }
+                // 作成した.pcartはダウンロードフォルダーにも保存して、共有・バックアップできるようにする。
+                val downloadsNote = try {
+                    val savedName = withContext(Dispatchers.IO) {
+                        PcartDownloads.saveFile(context, result.pcartFile)
+                    }
+                    "ダウンロードフォルダーに $savedName を保存しました。"
+                } catch (e: Exception) {
+                    "ダウンロードフォルダーへの保存に失敗しました: ${e.message ?: e.javaClass.simpleName}"
+                }
                 cartridgeFeedback = "${result.fileCount}ファイルから${result.chunkCount}チャンクを作成しました。カートリッジへ追加中..."
                 val installed = withContext(Dispatchers.IO) {
                     result.pcartFile.inputStream().use { cartridgeManager.install(it) }
@@ -253,11 +262,11 @@ private fun GemmaChatScreen() {
                     is CartridgeResult.Success -> {
                         refreshCartridges(installed.cartridge.manifest.cartridgeId)
                         val count = installedCartridges.size
-                        cartridgeFeedback = "追加しました: ${installed.cartridge.manifest.name}（${result.fileCount}ファイル／${result.chunkCount}チャンク、合計${count}個）"
+                        cartridgeFeedback = "追加しました: ${installed.cartridge.manifest.name}（${result.fileCount}ファイル／${result.chunkCount}チャンク、合計${count}個）$downloadsNote"
                         statusText = "カートリッジ作成・追加完了"
                     }
                     is CartridgeResult.Failure -> {
-                        cartridgeFeedback = "追加できませんでした: \${installed.message}"
+                        cartridgeFeedback = "追加できませんでした: ${installed.message} $downloadsNote"
                         statusText = cartridgeFeedback
                     }
                 }
@@ -429,6 +438,21 @@ private fun GemmaChatScreen() {
                                         }
                                     )
                                     Text(cartridge.manifest.name, modifier = Modifier.weight(1f))
+                                    TextButton(enabled = !isBusy, onClick = {
+                                        scope.launch {
+                                            isBusy = true
+                                            try {
+                                                val savedName = withContext(Dispatchers.IO) {
+                                                    PcartDownloads.saveInstalledCartridge(context, cartridge)
+                                                }
+                                                cartridgeFeedback = "ダウンロードフォルダーに $savedName を保存しました。"
+                                            } catch (e: Exception) {
+                                                cartridgeFeedback = "保存に失敗しました: ${e.javaClass.simpleName}:${e.message ?: "詳細なし"}"
+                                            } finally {
+                                                isBusy = false
+                                            }
+                                        }
+                                    }) { Text("保存") }
                                     TextButton(enabled = !isBusy, onClick = {
                                         cartridgeManager.delete(id)
                                         activeCartridgeIds.remove(id)

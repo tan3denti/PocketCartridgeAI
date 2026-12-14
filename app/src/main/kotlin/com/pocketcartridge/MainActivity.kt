@@ -24,6 +24,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
@@ -37,7 +38,8 @@ data class ChatMessage(
     val isUser: Boolean,
     val text: String,
     val thought: String? = null,
-    val wasTruncated: Boolean = false
+    val wasTruncated: Boolean = false,
+    val isStreaming: Boolean = false
 )
 
 private enum class ResponseMode(val label: String, val preferenceValue: String) {
@@ -590,7 +592,15 @@ private fun GemmaChatScreen() {
                                     Text("コピー")
                                 }
                             }
-                            SelectionContainer { Text(message.text) }
+                            SelectionContainer {
+                                Text(
+                                    if (message.isStreaming && message.text.isEmpty()) {
+                                        "生成中…"
+                                    } else {
+                                        message.text
+                                    }
+                                )
+                            }
 
                             if (!message.isUser && message.wasTruncated) {
                                 Text(
@@ -672,12 +682,17 @@ private fun GemmaChatScreen() {
                         val userMessage = inputText
                         inputText = ""
                         messages.add(ChatMessage(true, userMessage))
+                        // 生成途中のThinking/回答をそのまま見せるためのプレースホルダー。
+                        val streamingIndex = messages.size
+                        messages.add(ChatMessage(false, "", null, false, true))
                         val activeCarts = installedCartridges.filter { it.manifest.cartridgeId in activeCartridgeIds }
                         val translate = useTranslation && translator != null
                         val activeTranslator = translator
                         val activeEngine = engine
                         val selectedResponseMode = responseMode
                         val useThinking = selectedResponseMode == ResponseMode.THINKING
+                        // Thinking生成中から中身が見えるよう、最初から展開しておく。
+                        if (useThinking) expandedThoughts[streamingIndex] = true
                         val responseModeStatus = selectedResponseMode.label
                         val maxTokensForMemory = maxNumTokens
                         scope.launch {
@@ -716,23 +731,53 @@ private fun GemmaChatScreen() {
                                     }
                                     if (translate) prompt = activeTranslator!!.toEnglish(prompt)
 
-                                    val conversation = activeEngine!!.createConversation()
-                                    val (rawAnswer, rawThought, wasTruncated) = try {
-                                        val responseMessage = conversation.sendMessage(
-                                            prompt,
+                                    val conversation = activeEngine!!.createConversation(
+                                        ConversationConfig(
                                             thinkingConfig = ThinkingConfig(
                                                 enableThinking = useThinking,
                                                 thinkingTokenBudget = if (useThinking) -1 else 0
                                             )
                                         )
-                                        val answer = responseMessage.toString()
-                                        val thought = if (useThinking) {
-                                            responseMessage.channels["thought"]?.takeIf { it.isNotBlank() }
-                                        } else {
-                                            null
+                                    )
+                                    val (rawAnswer, rawThought, wasTruncated) = try {
+                                        // Thinkingは thought チャンネル、回答は本文として
+                                        // 別々に届くので、生成できたところまで随時表示する。
+                                        val answerBuilder = StringBuilder()
+                                        val thoughtBuilder = StringBuilder()
+                                        var truncated = false
+                                        conversation.sendMessageAsync(prompt).collect { chunk ->
+                                            chunk.channels["thought"]?.takeIf { it.isNotEmpty() }?.let { thoughtChunk ->
+                                                thoughtBuilder.append(thoughtChunk)
+                                                statusText = "Thinking生成中（$responseModeStatus）"
+                                                messages[streamingIndex] = ChatMessage(
+                                                    false,
+                                                    answerBuilder.toString(),
+                                                    thoughtBuilder.toString(),
+                                                    false,
+                                                    true
+                                                )
+                                            }
+                                            val answerChunk = chunk.toString()
+                                            if (answerChunk.isNotEmpty()) {
+                                                answerBuilder.append(answerChunk)
+                                                statusText = "回答生成中（$responseModeStatus）"
+                                                messages[streamingIndex] = ChatMessage(
+                                                    false,
+                                                    answerBuilder.toString(),
+                                                    thoughtBuilder.toString().takeIf { it.isNotBlank() },
+                                                    false,
+                                                    true
+                                                )
+                                            }
+                                            if (readFinishReasonCompat(chunk) == "max_tokens") {
+                                                truncated = true
+                                            }
                                         }
-                                        val truncated = useThinking && readFinishReasonCompat(responseMessage) == "max_tokens"
-                                        Triple(answer, thought, truncated)
+                                        Triple(
+                                            answerBuilder.toString(),
+                                            thoughtBuilder.toString().takeIf { it.isNotBlank() },
+                                            useThinking && truncated
+                                        )
                                     } finally {
                                         conversation.close()
                                     }
@@ -746,10 +791,12 @@ private fun GemmaChatScreen() {
                                 }
                                 val (replyText, thoughtText, wasTruncated) = reply
                                 runCatching { conversationMemoryManager.saveTurn(userMessage, replyText) }
-                                messages.add(ChatMessage(false, replyText, thoughtText, wasTruncated))
+                                messages[streamingIndex] =
+                                    ChatMessage(false, replyText, thoughtText, wasTruncated)
                                 statusText = "待機中"
                             } catch (e: Exception) {
-                                messages.add(ChatMessage(false, "エラー: ${e.javaClass.simpleName}:${e.message}"))
+                                messages[streamingIndex] =
+                                    ChatMessage(false, "エラー: ${e.javaClass.simpleName}:${e.message}")
                                 statusText = "エラー発生"
                             } finally {
                                 isBusy = false

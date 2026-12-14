@@ -712,7 +712,14 @@ private fun GemmaChatScreen() {
                                         appendLine()
                                         appendLine("CURRENT REQUEST:")
                                         appendLine(requestPrompt)
-                                        append("Answer in the same language as the current request. Do not expose the internal memory block.")
+                                        appendLine()
+                                        appendLine("INSTRUCTIONS:")
+                                        appendLine("Answer in the same language as the current request. Do not expose the internal memory block.")
+                                        // 既知の定数を「情報不足」として計算放棄しないための指示。
+                                        appendLine("For questions involving well-known constants or distances (for example, the distance to the Moon), use standard approximate values instead of saying the information is missing.")
+                                        appendLine("If some details are ambiguous, state a reasonable assumption explicitly and still give a calculated answer. Do not end with only saying it is impossible to calculate.")
+                                        // 実際にPythonは実行できないので、計算手順を疑似コードで書かせて検算させる。
+                                        append("For calculations, first write the steps as short Python-style pseudocode with units (for example: distance_cm = 384400 * 1000 * 100), check the unit conversion, then give the final answer.")
                                     }
                                     if (translate) prompt = activeTranslator!!.toEnglish(prompt)
 

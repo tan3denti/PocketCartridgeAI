@@ -3,7 +3,9 @@ name: Build Debug APK
 on:
   push:
     branches: [ main ]
+  pull_request:
   workflow_dispatch:
+
 
 jobs:
   build:
@@ -106,6 +108,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: PocketCartridgeAI1-debug-${{ github.run_number }}
-          path: "**/build/outputs/apk/debug/app-debug.apk"
+          name: PocketCartridgeAI-debug-${{ github.run_number }}
+          path: app/build/outputs/apk/debug/app-debug.apk
 

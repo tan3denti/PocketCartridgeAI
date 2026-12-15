@@ -88,6 +88,7 @@ private fun GemmaChatScreen() {
     var cartridgeFeedback by remember { mutableStateOf("フォルダーから作成するか、.pcartファイルを追加できます。") }
     var inputText by remember { mutableStateOf("") }
     var isBusy by remember { mutableStateOf(false) }
+    var showResetDialog by remember { mutableStateOf(false) }
     var filesChanged by remember { mutableIntStateOf(0) }
     var useTranslation by remember { mutableStateOf(false) }
     var responseMode by remember(appPreferences) {
@@ -680,6 +681,43 @@ private fun GemmaChatScreen() {
                         }
                     }
                 }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Spacer(Modifier.weight(1f))
+                TextButton(
+                    enabled = !isBusy,
+                    onClick = { showResetDialog = true }
+                ) {
+                    Text("メモリとチャットを消してリセット")
+                }
+            }
+            if (showResetDialog) {
+                AlertDialog(
+                    onDismissRequest = { showResetDialog = false },
+                    title = { Text("リセットしますか？") },
+                    text = { Text("会話メモリとチャット履歴をすべて消します。この操作は元に戻せません。") },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                showResetDialog = false
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        conversationMemoryManager.clearAll()
+                                    }
+                                    messages.clear()
+                                    inputText = ""
+                                    statusText = "メモリとチャットをリセットしました"
+                                }
+                            }
+                        ) { Text("消してリセット") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showResetDialog = false }) { Text("キャンセル") }
+                    }
+                )
             }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
                 OutlinedTextField(

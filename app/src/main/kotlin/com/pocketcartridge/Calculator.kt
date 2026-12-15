@@ -35,9 +35,15 @@ object Calculator {
     // 再帰下降パーサーのネスト上限。
     private const val MAX_DEPTH = 200
 
-    /** Evaluates each non-empty line; returns "line = value" strings. */
-    fun evaluateBlock(block: String): List<String> {
-        val variables = mutableMapOf<String, Double>()
+    /**
+     * Evaluates each non-empty line; returns "line = value" strings.
+     * Pass the same [variables] map across blocks of one reply so a model that
+     * splits its calc into several blocks can reuse earlier definitions.
+     */
+    fun evaluateBlock(
+        block: String,
+        variables: MutableMap<String, Double> = mutableMapOf(),
+    ): List<String> {
         val results = mutableListOf<String>()
         for (rawLine in block.lines()) {
             // 行末の # コメントは落とす（calc内に文字列は無いので # 以降は常にコメント）。

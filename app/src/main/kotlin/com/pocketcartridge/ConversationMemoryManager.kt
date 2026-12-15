@@ -53,6 +53,13 @@ class ConversationMemoryManager(context: Context) :
         }
     }
 
+    /** Deletes all stored turns and the compact memory (chat reset). */
+    fun clearAll() {
+        val db = writableDatabase
+        db.delete("conversation_turns", null, null)
+        db.delete("conversation_memory", null, null)
+    }
+
     fun saveTurn(userText: String, assistantText: String) {
         val values = ContentValues().apply {
             put("user_text", userText)

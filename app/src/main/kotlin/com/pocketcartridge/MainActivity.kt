@@ -926,7 +926,7 @@ private fun translateKeepingCode(translator: LiteRtTranslator, text: String): St
 private fun appendCalcVerification(text: String): String {
     val blockRegex = Regex("```calc\\s*\\n(.*?)```", RegexOption.DOT_MATCHES_ALL)
     val blocks = blockRegex.findAll(text).toList()
-    if (blocks.isEmpty()) return text
+    if (blocks.isEmpty()) return stripLatex(text)
     val verified = StringBuilder()
     // calcが複数ブロックに分かれていても変数を引き継げるよう共有する。
     val calcVariables = mutableMapOf<String, Double>()
@@ -942,11 +942,31 @@ private fun appendCalcVerification(text: String): String {
             verified.appendLine("計算エラー: 式が深すぎます")
         }
     }
-    if (verified.isBlank()) return text
+    if (verified.isBlank()) return stripLatex(text)
     // calcブロック自体は計算過程なので表示から隠し、検算結果だけを見せる。
-    val stripped = blockRegex.replace(text, "")
+    val stripped = stripLatex(blockRegex.replace(text, ""))
         .replace(Regex("\n{3,}"), "\n\n")
         .trim()
     val verification = "---\n計算機による検算:\n" + verified.toString().trimEnd()
     return if (stripped.isEmpty()) verification else stripped + "\n\n" + verification
+}
+
+/**
+ * モデルが書きがちなLaTeX記法（$...$、\text{km}、\times、\lceil など）を
+ * 素のテキストに寄せて読みやすくする。
+ */
+private fun stripLatex(text: String): String {
+    var result = text
+    result = result.replace(Regex("""\\text\{([^}]*)\}"""), "$1")
+    result = result.replace(Regex("""\\mathrm\{([^}]*)\}"""), "$1")
+    result = result.replace("\\times", "×")
+    result = result.replace("\\div", "÷")
+    result = result.replace("\\approx", "≈")
+    result = result.replace("\\lceil", "⌈")
+    result = result.replace("\\rceil", "⌉")
+    result = result.replace("\\lfloor", "⌊")
+    result = result.replace("\\rfloor", "⌋")
+    result = result.replace(Regex("""\\frac\{([^}]*)\}\{([^}]*)\}"""), "($1/$2)")
+    result = result.replace("$", "")
+    return result
 }

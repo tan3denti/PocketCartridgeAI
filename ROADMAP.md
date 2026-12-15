@@ -1,4 +1,4 @@
-# PocketCartridgeAI1 Roadmap
+# PocketCartridgeAI Roadmap
 
 ## このロードマップの目的
 

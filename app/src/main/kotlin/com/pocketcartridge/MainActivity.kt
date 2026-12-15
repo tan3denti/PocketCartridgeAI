@@ -890,9 +890,11 @@ private fun appendCalcVerification(text: String): String {
     val blocks = blockRegex.findAll(text).toList()
     if (blocks.isEmpty()) return text
     val verified = StringBuilder()
+    // calcが複数ブロックに分かれていても変数を引き継げるよう共有する。
+    val calcVariables = mutableMapOf<String, Double>()
     for (block in blocks) {
         try {
-            for (line in Calculator.evaluateBlock(block.groupValues[1])) {
+            for (line in Calculator.evaluateBlock(block.groupValues[1], calcVariables)) {
                 verified.appendLine(line)
             }
         } catch (e: Calculator.CalcException) {

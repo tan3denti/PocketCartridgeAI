@@ -14,9 +14,16 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -88,18 +95,7 @@ fun MarkdownText(markdown: String, modifier: Modifier = Modifier) {
                             modifier = Modifier.weight(1f)
                         )
                     }
-                    is MdBlock.Code -> Surface(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = MaterialTheme.shapes.small
-                    ) {
-                        Text(
-                            text = block.text,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.padding(10.dp)
-                        )
-                    }
+                    is MdBlock.Code -> CodeBlock(block.text)
                     MdBlock.Rule -> Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -109,6 +105,49 @@ fun MarkdownText(markdown: String, modifier: Modifier = Modifier) {
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * コードブロック描画。右上にコピーボタンを置き、コードだけを
+ * クリップボードへコピーできるようにする。ストリーミング中の
+ * 未閉じブロック（途中までのテキスト）でもそのまま動作する。
+ */
+@Composable
+private fun CodeBlock(code: String) {
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(code) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            kotlinx.coroutines.delay(2000)
+            copied = false
+        }
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        color = MaterialTheme.colorScheme.surface,
+        shape = MaterialTheme.shapes.small
+    ) {
+        Column {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(modifier = Modifier.weight(1f))
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(code))
+                    copied = true
+                }) {
+                    Text(if (copied) "コピーしました" else "コピー")
+                }
+            }
+            Text(
+                text = code,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp)
+            )
         }
     }
 }

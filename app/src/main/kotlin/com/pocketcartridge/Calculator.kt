@@ -104,6 +104,11 @@ object Calculator {
         if (value == floor(value) && abs(value) < 1e15) {
             return value.toLong().toString()
         }
+        // 大きい数は指数表記（1.281e+11）だと読みにくいので、小数部を残して通常表記にする。
+        if (abs(value) >= 1e7 && abs(value) < 1e15) {
+            val rendered = String.format(java.util.Locale.US, "%.6f", value)
+            return rendered.trimEnd('0').trimEnd('.')
+        }
         // 小さい数・大きい数でも精度が落ちないよう有効数字10桁（%.10g相当）で表示する。
         val rendered = String.format(java.util.Locale.US, "%.10g", value)
         // %gが残す末尾のゼロを、指数部を壊さずに取り除く。

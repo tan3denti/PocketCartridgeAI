@@ -617,14 +617,14 @@ private fun GemmaChatScreen() {
                                     Text("コピー")
                                 }
                             }
-                            SelectionContainer {
-                                Text(
-                                    if (message.isStreaming && message.text.isEmpty()) {
-                                        "生成中…"
-                                    } else {
-                                        message.text
-                                    }
-                                )
+                            if (message.isUser) {
+                                SelectionContainer {
+                                    Text(message.text)
+                                }
+                            } else if (message.isStreaming && message.text.isEmpty()) {
+                                Text("生成中…")
+                            } else {
+                                MarkdownText(message.text)
                             }
 
                             if (!message.isUser && message.wasTruncated) {
@@ -1004,7 +1004,7 @@ private fun appendCalcVerification(text: String): String {
         .replace(Regex("\n{3,}"), "\n\n")
         .trim()
     if (verified.isBlank()) return stripped
-    val verification = "---\n計算機による検算:\n" + verified.toString().trimEnd()
+    val verification = "---\n**計算機による検算**\n```\n" + verified.toString().trimEnd() + "\n```"
     return if (stripped.isEmpty()) verification else stripped + "\n\n" + verification
 }
 

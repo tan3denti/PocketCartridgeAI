@@ -24,6 +24,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
@@ -37,7 +38,8 @@ data class ChatMessage(
     val isUser: Boolean,
     val text: String,
     val thought: String? = null,
-    val wasTruncated: Boolean = false
+    val wasTruncated: Boolean = false,
+    val isStreaming: Boolean = false
 )
 
 private enum class ResponseMode(val label: String, val preferenceValue: String) {
@@ -615,7 +617,15 @@ private fun GemmaChatScreen() {
                                     Text("コピー")
                                 }
                             }
-                            SelectionContainer { Text(message.text) }
+                            SelectionContainer {
+                                Text(
+                                    if (message.isStreaming && message.text.isEmpty()) {
+                                        "生成中…"
+                                    } else {
+                                        message.text
+                                    }
+                                )
+                            }
 
                             if (!message.isUser && message.wasTruncated) {
                                 Text(
@@ -734,12 +744,17 @@ private fun GemmaChatScreen() {
                         val userMessage = inputText
                         inputText = ""
                         messages.add(ChatMessage(true, userMessage))
+                        // 生成途中のThinking/回答をそのまま見せるためのプレースホルダー。
+                        val streamingIndex = messages.size
+                        messages.add(ChatMessage(false, "", null, false, true))
                         val activeCarts = installedCartridges.filter { it.manifest.cartridgeId in activeCartridgeIds }
                         val translate = useTranslation && translator != null
                         val activeTranslator = translator
                         val activeEngine = engine
                         val selectedResponseMode = responseMode
                         val useThinking = selectedResponseMode == ResponseMode.THINKING
+                        // Thinking生成中から中身が見えるよう、最初から展開しておく。
+                        if (useThinking) expandedThoughts[streamingIndex] = true
                         val responseModeStatus = selectedResponseMode.label
                         val maxTokensForMemory = maxNumTokens
                         scope.launch {
@@ -829,6 +844,8 @@ private fun GemmaChatScreen() {
                                         // 既知の定数を「情報不足」として計算放棄しないための指示。
                                         appendLine("For questions involving well-known constants or distances (for example, the distance to the Moon), use standard approximate values instead of saying the information is missing.")
                                         appendLine("If some details are ambiguous, state a reasonable assumption explicitly and still give a calculated answer. Do not end with only saying it is impossible to calculate.")
+                                        // 計算不要な質問で空のcalcブロックや計算注記を書かないようにする。
+                                        appendLine("Only include a calc block when the current request actually requires a numeric calculation. If no calculation is needed, do not include a calc block and do not mention calculations, calc blocks, or previous tasks at all; just answer the question.")
                                         // 計算はアプリ側の計算機（Calculator）で検算する。
                                         appendLine("For calculations, include a fenced code block tagged calc with one assignment per line, including unit conversions (for example: distance_cm = 384400 * 1000 * 100). The app evaluates the calc block with a calculator and appends the verified results, so do not do arithmetic only in your head.")
                                         // calcブロックの文法を明示する。Python風記法も計算機側で受け付ける。
@@ -845,23 +862,54 @@ private fun GemmaChatScreen() {
                                     }
                                     if (translate) prompt = activeTranslator!!.toEnglish(prompt)
 
-                                    val conversation = activeEngine!!.createConversation()
-                                    val (rawAnswer, rawThought, wasTruncated) = try {
-                                        val responseMessage = conversation.sendMessage(
-                                            prompt,
+                                    val conversation = activeEngine!!.createConversation(
+                                        ConversationConfig(
                                             thinkingConfig = ThinkingConfig(
                                                 enableThinking = useThinking,
                                                 thinkingTokenBudget = if (useThinking) -1 else 0
                                             )
                                         )
-                                        val answer = responseMessage.toString()
-                                        val thought = if (useThinking) {
-                                            responseMessage.channels["thought"]?.takeIf { it.isNotBlank() }
-                                        } else {
-                                            null
+                                    )
+                                    val (rawAnswer, rawThought, wasTruncated) = try {
+                                        // Thinkingは thought チャンネル、回答は本文として
+                                        // 別々に届くので、生成できたところまで随時表示する。
+                                        // calc検算とLaTeX除去は完了後にまとめて適用する。
+                                        val answerBuilder = StringBuilder()
+                                        val thoughtBuilder = StringBuilder()
+                                        var truncated = false
+                                        conversation.sendMessageAsync(prompt).collect { chunk ->
+                                            chunk.channels["thought"]?.takeIf { it.isNotEmpty() }?.let { thoughtChunk ->
+                                                thoughtBuilder.append(thoughtChunk)
+                                                statusText = "Thinking生成中（$responseModeStatus）"
+                                                messages[streamingIndex] = ChatMessage(
+                                                    false,
+                                                    answerBuilder.toString(),
+                                                    thoughtBuilder.toString(),
+                                                    false,
+                                                    true
+                                                )
+                                            }
+                                            val answerChunk = chunk.toString()
+                                            if (answerChunk.isNotEmpty()) {
+                                                answerBuilder.append(answerChunk)
+                                                statusText = "回答生成中（$responseModeStatus）"
+                                                messages[streamingIndex] = ChatMessage(
+                                                    false,
+                                                    answerBuilder.toString(),
+                                                    thoughtBuilder.toString().takeIf { it.isNotBlank() },
+                                                    false,
+                                                    true
+                                                )
+                                            }
+                                            if (readFinishReasonCompat(chunk) == "max_tokens") {
+                                                truncated = true
+                                            }
                                         }
-                                        val truncated = useThinking && readFinishReasonCompat(responseMessage) == "max_tokens"
-                                        Triple(answer, thought, truncated)
+                                        Triple(
+                                            answerBuilder.toString(),
+                                            thoughtBuilder.toString().takeIf { it.isNotBlank() },
+                                            useThinking && truncated
+                                        )
                                     } finally {
                                         conversation.close()
                                     }
@@ -876,10 +924,12 @@ private fun GemmaChatScreen() {
                                 val (rawReplyText, thoughtText, wasTruncated) = reply
                                 val replyText = appendCalcVerification(rawReplyText)
                                 runCatching { conversationMemoryManager.saveTurn(userMessage, replyText) }
-                                messages.add(ChatMessage(false, replyText, thoughtText, wasTruncated))
+                                messages[streamingIndex] =
+                                    ChatMessage(false, replyText, thoughtText, wasTruncated)
                                 statusText = "待機中"
                             } catch (e: Exception) {
-                                messages.add(ChatMessage(false, "エラー: ${e.javaClass.simpleName}:${e.message}"))
+                                messages[streamingIndex] =
+                                    ChatMessage(false, "エラー: ${e.javaClass.simpleName}:${e.message}")
                                 statusText = "エラー発生"
                             } finally {
                                 isBusy = false
@@ -931,6 +981,12 @@ private fun appendCalcVerification(text: String): String {
     // calcが複数ブロックに分かれていても変数を引き継げるよう共有する。
     val calcVariables = mutableMapOf<String, Double>()
     for (block in blocks) {
+        // コメントと空行だけのcalcブロックは検算対象にしない。
+        val hasStatement = block.groupValues[1].lines().any { line ->
+            val trimmed = line.trim()
+            trimmed.isNotEmpty() && !trimmed.startsWith("#")
+        }
+        if (!hasStatement) continue
         try {
             for (line in Calculator.evaluateBlock(block.groupValues[1], calcVariables)) {
                 verified.appendLine(line)
@@ -942,11 +998,12 @@ private fun appendCalcVerification(text: String): String {
             verified.appendLine("計算エラー: 式が深すぎます")
         }
     }
-    if (verified.isBlank()) return stripLatex(text)
     // calcブロック自体は計算過程なので表示から隠し、検算結果だけを見せる。
+    // 空calcだけの場合もブロックは除去し、検算セクションは出さない。
     val stripped = stripLatex(blockRegex.replace(text, ""))
         .replace(Regex("\n{3,}"), "\n\n")
         .trim()
+    if (verified.isBlank()) return stripped
     val verification = "---\n計算機による検算:\n" + verified.toString().trimEnd()
     return if (stripped.isEmpty()) verification else stripped + "\n\n" + verification
 }

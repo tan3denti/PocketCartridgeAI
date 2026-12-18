@@ -699,15 +699,14 @@ private fun GemmaChatScreen() {
             ) {
                 itemsIndexed(messages) { messageIndex, message ->
                     if (message.isUser) {
-                        // ユーザーは右寄せのコンパクトな吹き出し（最大で画面幅の約75%）。
-                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                          Column(modifier = Modifier.fillMaxWidth()) {
+                        // ユーザーは右寄せのコンパクトな吹き出し（内容幅、最大340dp）。
+                        Column(modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.End
                             ) {
                                 Surface(
-                                    modifier = Modifier.widthIn(max = maxWidth * 0.75f),
+                                    modifier = Modifier.widthIn(max = 340.dp),
                                     shape = RoundedCornerShape(
                                         topStart = 18.dp,
                                         topEnd = 18.dp,
@@ -751,7 +750,6 @@ private fun GemmaChatScreen() {
                                     }
                                 }
                             }
-                          }
                         }
                     } else Column {
                     Card(
@@ -831,8 +829,8 @@ private fun GemmaChatScreen() {
                                         openMenuIndex = null
                                     }
                                 )
-                                val menuThought = message.thought
-                                if (menuThought != null && menuThought.isNotBlank()) {
+                                val menuThought = message.thought.orEmpty()
+                                if (menuThought.isNotBlank()) {
                                     val isExpanded = expandedThoughts[messageIndex] == true
                                     DropdownMenuItem(
                                         text = {

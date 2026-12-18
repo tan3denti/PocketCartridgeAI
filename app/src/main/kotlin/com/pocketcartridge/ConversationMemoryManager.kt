@@ -4,9 +4,11 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.ThinkingConfig
 import org.json.JSONObject
+import kotlinx.coroutines.CancellationException
 
 /**
  * Stores the full text of completed turns locally and rebuilds a compact English memory.
@@ -14,6 +16,49 @@ import org.json.JSONObject
  */
 class ConversationMemoryManager(context: Context) :
     SQLiteOpenHelper(context.applicationContext, DATABASE_NAME, null, DATABASE_VERSION) {
+
+    // ロード中（メモリ再構築中）の中止で、実行中の会話を止められるようにする。
+    private val conversationLock = Any()
+    private var activeConversation: Conversation? = null
+    private var conversationClosing = false
+    @Volatile
+    private var cancelRequested = false
+
+    /** 生成ターン開始時に呼ぶ。前回の中止フラグを消す。 */
+    fun beginTurn() {
+        cancelRequested = false
+    }
+
+    /** 実行中のメモリ再構築を中止する。close開始後の会話には触らない。 */
+    fun cancelActiveConversation() {
+        cancelRequested = true
+        synchronized(conversationLock) {
+            if (!conversationClosing) {
+                runCatching { activeConversation?.cancelProcess() }
+            }
+        }
+    }
+
+    private fun registerConversation(conversation: Conversation) {
+        synchronized(conversationLock) {
+            activeConversation = conversation
+            conversationClosing = false
+        }
+    }
+
+    private fun closeConversation(conversation: Conversation) {
+        synchronized(conversationLock) {
+            if (activeConversation === conversation) {
+                activeConversation = null
+            }
+            conversationClosing = true
+        }
+        runCatching { conversation.close() }
+    }
+
+    private fun throwIfCancelled() {
+        if (cancelRequested) throw CancellationException("cancelled by user")
+    }
 
     data class Turn(
         val id: Long,
@@ -196,7 +241,9 @@ class ConversationMemoryManager(context: Context) :
             Write the complete replacement memory now. English only.
         """.trimIndent()
 
+        throwIfCancelled()
         val conversation = engine.createConversation()
+        registerConversation(conversation)
         val rewrittenMemory = try {
             conversation.sendMessage(
                 memoryPrompt,
@@ -207,8 +254,9 @@ class ConversationMemoryManager(context: Context) :
                 )
             ).toString().trim()
         } finally {
-            conversation.close()
+            closeConversation(conversation)
         }
+        throwIfCancelled()
 
         if (rewrittenMemory.isNotBlank()) {
             saveMemory(rewrittenMemory)
@@ -246,7 +294,9 @@ class ConversationMemoryManager(context: Context) :
             $recentText
         """.trimIndent()
 
+        throwIfCancelled()
         val conversation = engine.createConversation()
+        registerConversation(conversation)
         val raw = try {
             conversation.sendMessage(
                 prompt,
@@ -257,9 +307,11 @@ class ConversationMemoryManager(context: Context) :
                 )
             ).toString()
         } catch (_: Exception) {
+            // 中止による例外は握りつぶさず、再構築自体を止める。
+            throwIfCancelled()
             return emptyList()
         } finally {
-            conversation.close()
+            closeConversation(conversation)
         }
 
         return try {

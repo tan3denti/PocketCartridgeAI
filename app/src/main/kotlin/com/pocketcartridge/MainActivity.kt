@@ -50,6 +50,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class ChatMessage(
     val isUser: Boolean,
@@ -136,7 +137,14 @@ private fun GemmaChatScreen() {
     var isGenerating by remember { mutableStateOf(false) }
     var generationJob by remember { mutableStateOf<Job?>(null) }
     var activeConversation by remember { mutableStateOf<Conversation?>(null) }
-    var cancelRequested by remember { mutableStateOf(false) }
+    // 中止要求はIOスレッドからも読むのでAtomicBooleanで持つ。
+    // 以前はCompose stateで、しかもどこからも読まれていなかったため、
+    // ロード中（メモリ再構築中）に中止を押しても生成が止まらなかった。
+    val cancelRequested = remember { AtomicBoolean(false) }
+    // cancelProcess()とconversation.close()が同時に走るとネイティブ側で
+    // 落ちる恐れがあるので、close開始後はcancelProcess()を呼ばないよう守る。
+    val conversationLock = remember { Any() }
+    val conversationClosing = remember { AtomicBoolean(false) }
     // Gemmaの生成パラメータ（SamplerConfigに渡す）。設定画面で調整・保存する。
     var temperature by remember(appPreferences) {
         mutableFloatStateOf(appPreferences.getFloat("gemma_temperature", DEFAULT_TEMPERATURE))
@@ -732,6 +740,7 @@ private fun GemmaChatScreen() {
     // 回答生成（新規送信と「別の回答」の両方から使う）。
     // streamingIndexのメッセージを生成中のプレースホルダーとして書き換えていく。
     fun startGeneration(userMessage: String, streamingIndex: Int) {
+        if (isGenerating) return
         followBottom = true
         val activeCarts = installedCartridges.filter { it.manifest.cartridgeId in activeCartridgeIds }
         val translate = useTranslation && translator != null
@@ -748,23 +757,42 @@ private fun GemmaChatScreen() {
             topP = topP.toDouble(),
             temperature = temperature.toDouble()
         )
-        cancelRequested = false
-        generationJob = scope.launch {
-            isGenerating = true
-            statusText = "回答生成中（$responseModeStatus）"
+        if (activeEngine == null) {
+            messages[streamingIndex] =
+                ChatMessage(false, "エラー: エンジンが初期化されていません")
+            statusText = "エラー発生"
+            return
+        }
+        cancelRequested.set(false)
+        conversationMemoryManager.beginTurn()
+        // 中止時に途中までの回答を残すため、生成中の本文/Thinkingを外にも保持する。
+        var partialAnswer = ""
+        var partialThought: String? = null
+        fun throwIfCancelled() {
+            if (cancelRequested.get()) throw CancellationException("cancelled by user")
+        }
+        isGenerating = true
+        statusText = "回答生成中（$responseModeStatus）"
+        val job = scope.launch {
             try {
                 val reply = withContext(Dispatchers.IO) {
                     // Rebuild compact English memory before every answer.
                     // Its output-token limit is one fifth of maxNumTokens.
                     val memoryText = try {
                         conversationMemoryManager.rebuildMemoryForTurn(
-                            engine = activeEngine!!,
+                            engine = activeEngine,
                             maxNumTokens = maxTokensForMemory,
                             currentUserMessage = userMessage
                         )
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (_: Exception) {
+                        // 中止による例外を握りつぶして生成を続けない。
+                        throwIfCancelled()
                         conversationMemoryManager.loadMemory()
                     }
+                    // ロード中（メモリ再構築中）に中止されていたら、ここで止める。
+                    throwIfCancelled()
 
                     val requestPrompt = if (activeCarts.isEmpty()) {
                         userMessage
@@ -853,8 +881,9 @@ private fun GemmaChatScreen() {
                         append("The calc block is hidden from the user and only the verified results are shown, so after the block write the final answer in plain words using those results. Do not repeat the calc block or its lines outside it.")
                     }
                     if (translate) prompt = activeTranslator!!.toEnglish(prompt)
+                    throwIfCancelled()
 
-                    val conversation = activeEngine!!.createConversation(
+                    val conversation = activeEngine.createConversation(
                         ConversationConfig(
                             samplerConfig = samplerConfig,
                             thinkingConfig = ThinkingConfig(
@@ -863,9 +892,17 @@ private fun GemmaChatScreen() {
                             )
                         )
                     )
-                    // 「■ 中止」でcancelProcess()を呼べるよう保持する。
-                    activeConversation = conversation
                     val (rawAnswer, rawThought, wasTruncated) = try {
+                        // 「■ 中止」でcancelProcess()を呼べるよう保持する。
+                        synchronized(conversationLock) {
+                            activeConversation = conversation
+                            conversationClosing.set(false)
+                        }
+                        // 会話作成直前に中止されていた場合は生成に入らない。
+                        if (cancelRequested.get()) {
+                            runCatching { conversation.cancelProcess() }
+                            throw CancellationException("cancelled by user")
+                        }
                         // Thinkingは thought チャンネル、回答は本文として
                         // 別々に届くので、生成できたところまで随時表示する。
                         // calc検算とLaTeX除去は完了後にまとめて適用する。
@@ -875,6 +912,7 @@ private fun GemmaChatScreen() {
                         conversation.sendMessageAsync(prompt).collect { chunk ->
                             chunk.channels["thought"]?.takeIf { it.isNotEmpty() }?.let { thoughtChunk ->
                                 thoughtBuilder.append(thoughtChunk)
+                                partialThought = thoughtBuilder.toString()
                                 statusText = "Thinking生成中（$responseModeStatus）"
                                 messages[streamingIndex] = ChatMessage(
                                     false,
@@ -887,6 +925,7 @@ private fun GemmaChatScreen() {
                             val answerChunk = chunk.toString()
                             if (answerChunk.isNotEmpty()) {
                                 answerBuilder.append(answerChunk)
+                                partialAnswer = answerBuilder.toString()
                                 statusText = "回答生成中（$responseModeStatus）"
                                 messages[streamingIndex] = ChatMessage(
                                     false,
@@ -906,9 +945,17 @@ private fun GemmaChatScreen() {
                             useThinking && truncated
                         )
                     } finally {
-                        activeConversation = null
-                        conversation.close()
+                        // close開始を先に記録し、その後にcancelProcess()が
+                        // 呼ばれないようにしてから閉じる。
+                        synchronized(conversationLock) {
+                            if (activeConversation === conversation) {
+                                activeConversation = null
+                            }
+                            conversationClosing.set(true)
+                        }
+                        runCatching { conversation.close() }
                     }
+                    throwIfCancelled()
 
                     val finalAnswer = if (translate) {
                         translateKeepingCode(activeTranslator!!, rawAnswer)
@@ -923,23 +970,57 @@ private fun GemmaChatScreen() {
                 messages[streamingIndex] =
                     ChatMessage(false, replyText, thoughtText, wasTruncated)
                 statusText = "待機中"
+            } catch (e: CancellationException) {
+                // 中止: 途中までの回答を残し、メモリには保存しない。
+                val kept = partialAnswer.ifBlank { "（中止しました）" }
+                messages[streamingIndex] = ChatMessage(
+                    false,
+                    if (partialAnswer.isBlank()) kept else "$kept\n\n（中止しました）",
+                    partialThought
+                )
+                statusText = "待機中"
             } catch (e: Exception) {
-                messages[streamingIndex] =
-                    ChatMessage(false, "エラー: ${e.javaClass.simpleName}:${e.message}")
-                statusText = "エラー発生"
+                if (cancelRequested.get()) {
+                    // cancelProcess()が通常例外として返ってきた場合も中止扱い。
+                    val kept = partialAnswer.ifBlank { "（中止しました）" }
+                    messages[streamingIndex] = ChatMessage(
+                        false,
+                        if (partialAnswer.isBlank()) kept else "$kept\n\n（中止しました）",
+                        partialThought
+                    )
+                    statusText = "待機中"
+                } else {
+                    messages[streamingIndex] =
+                        ChatMessage(false, "エラー: ${e.javaClass.simpleName}:${e.message}")
+                    statusText = "エラー発生"
+                }
             } finally {
                 isGenerating = false
                 isBusy = false
             }
         }
-
+        generationJob = job
+        // ジョブ本体が実行される前にキャンセルされた場合でもUI状態を戻す。
+        job.invokeOnCompletion {
+            isGenerating = false
+            isBusy = false
+            synchronized(conversationLock) { activeConversation = null }
+        }
     }
 
     fun stopGeneration() {
-        cancelRequested = true
+        if (!isGenerating && generationJob?.isActive != true) return
+        cancelRequested.set(true)
+        // ロード中（メモリ再構築中）の会話も止める。
+        conversationMemoryManager.cancelActiveConversation()
         // Flowの収集を止めるだけではエンジン側の生成は止まらないので、
         // LiteRT-LMのcancelProcess()で生成自体を止める。
-        activeConversation?.cancelProcess()
+        // ただしclose開始後の会話には呼ばない（ネイティブ側の競合回避）。
+        synchronized(conversationLock) {
+            if (!conversationClosing.get()) {
+                runCatching { activeConversation?.cancelProcess() }
+            }
+        }
         generationJob?.cancel()
     }
 

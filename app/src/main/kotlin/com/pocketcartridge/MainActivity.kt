@@ -15,6 +15,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -120,6 +121,8 @@ private fun GemmaChatScreen() {
     val messages = remember { mutableStateListOf<ChatMessage>() }
     // 回答ごとのThinking展開状態を個別に管理する。
     val expandedThoughts = remember { mutableStateMapOf<Int, Boolean>() }
+    // メッセージ下の「…」メニューを開いているメッセージの番号。
+    var openMenuIndex by remember { mutableStateOf<Int?>(null) }
     val installedCartridges = remember { mutableStateListOf<Cartridge>() }
     val activeCartridgeIds = remember { mutableStateListOf<String>() }
 
@@ -695,10 +698,65 @@ private fun GemmaChatScreen() {
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 itemsIndexed(messages) { messageIndex, message ->
+                    if (message.isUser) {
+                        // ユーザーは右寄せのコンパクトな吹き出し（最大で画面幅の約75%）。
+                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                          Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                Surface(
+                                    modifier = Modifier.widthIn(max = maxWidth * 0.75f),
+                                    shape = RoundedCornerShape(
+                                        topStart = 18.dp,
+                                        topEnd = 18.dp,
+                                        bottomStart = 18.dp,
+                                        bottomEnd = 4.dp
+                                    ),
+                                    color = MaterialTheme.colorScheme.primaryContainer
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(
+                                            start = 14.dp, end = 14.dp, top = 10.dp, bottom = 10.dp
+                                        )
+                                    ) {
+                                        SelectionContainer {
+                                            Text(message.text)
+                                        }
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                Box {
+                                    TextButton(
+                                        onClick = { openMenuIndex = messageIndex },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(28.dp)
+                                    ) { Text("…") }
+                                    DropdownMenu(
+                                        expanded = openMenuIndex == messageIndex,
+                                        onDismissRequest = { openMenuIndex = null }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("コピー") },
+                                            onClick = {
+                                                clipboard.setText(AnnotatedString(message.text))
+                                                openMenuIndex = null
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                          }
+                        }
+                    } else Column {
                     Card(
                         colors = CardDefaults.cardColors(
-                            containerColor = if (message.isUser) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceVariant
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant
                         ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -706,24 +764,8 @@ private fun GemmaChatScreen() {
                             modifier = Modifier.fillMaxWidth().padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    if (message.isUser) "あなた" else "Gemma",
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(
-                                    onClick = {
-                                        clipboard.setText(AnnotatedString(message.text))
-                                    }
-                                ) {
-                                    Text("コピー")
-                                }
-                            }
-                            if (message.isUser) {
-                                SelectionContainer {
-                                    Text(message.text)
-                                }
-                            } else if (message.isStreaming && message.text.isEmpty()) {
+                            Text("Gemma")
+                            if (message.isStreaming && message.text.isEmpty()) {
                                 TypingIndicator()
                             } else {
                                 MarkdownText(message.text)
@@ -750,33 +792,6 @@ private fun GemmaChatScreen() {
                                     append("</think>")
                                 }
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.Start,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    TextButton(
-                                        onClick = {
-                                            expandedThoughts[messageIndex] = !isThoughtExpanded
-                                        }
-                                    ) {
-                                        Text(
-                                            if (isThoughtExpanded) {
-                                                "Thinkingを閉じる"
-                                            } else {
-                                                "Thinkingを表示"
-                                            }
-                                        )
-                                    }
-                                    TextButton(
-                                        onClick = {
-                                            clipboard.setText(AnnotatedString(thinkingBlock))
-                                        }
-                                    ) {
-                                        Text("Thinkingをコピー")
-                                    }
-                                }
-
                                 if (isThoughtExpanded) {
                                     Surface(
                                         modifier = Modifier.fillMaxWidth(),
@@ -794,6 +809,57 @@ private fun GemmaChatScreen() {
                                 }
                             }
                         }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        Box {
+                            TextButton(
+                                onClick = { openMenuIndex = messageIndex },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(28.dp)
+                            ) { Text("…") }
+                            DropdownMenu(
+                                expanded = openMenuIndex == messageIndex,
+                                onDismissRequest = { openMenuIndex = null }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("コピー") },
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(message.text))
+                                        openMenuIndex = null
+                                    }
+                                )
+                                val menuThought = message.thought
+                                if (!menuThought.isNullOrBlank()) {
+                                    val isExpanded = expandedThoughts[messageIndex] == true
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(if (isExpanded) "Thinkingを閉じる" else "Thinkingを表示")
+                                        },
+                                        onClick = {
+                                            expandedThoughts[messageIndex] = !isExpanded
+                                            openMenuIndex = null
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Thinkingをコピー") },
+                                        onClick = {
+                                            val block = buildString {
+                                                append("<think>\n")
+                                                append(menuThought)
+                                                if (!menuThought.endsWith("\n")) append('\n')
+                                                append("</think>")
+                                            }
+                                            clipboard.setText(AnnotatedString(block))
+                                            openMenuIndex = null
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                     }
                 }
             }

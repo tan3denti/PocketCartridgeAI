@@ -856,12 +856,15 @@ private fun GemmaChatScreen() {
 
                     val conversation = activeEngine!!.createConversation(
                         ConversationConfig(
+                            samplerConfig = samplerConfig,
                             thinkingConfig = ThinkingConfig(
                                 enableThinking = useThinking,
                                 thinkingTokenBudget = if (useThinking) -1 else 0
                             )
                         )
                     )
+                    // 「■ 中止」でcancelProcess()を呼べるよう保持する。
+                    activeConversation = conversation
                     val (rawAnswer, rawThought, wasTruncated) = try {
                         // Thinkingは thought チャンネル、回答は本文として
                         // 別々に届くので、生成できたところまで随時表示する。
@@ -903,6 +906,7 @@ private fun GemmaChatScreen() {
                             useThinking && truncated
                         )
                     } finally {
+                        activeConversation = null
                         conversation.close()
                     }
 
@@ -924,6 +928,7 @@ private fun GemmaChatScreen() {
                     ChatMessage(false, "エラー: ${e.javaClass.simpleName}:${e.message}")
                 statusText = "エラー発生"
             } finally {
+                isGenerating = false
                 isBusy = false
             }
         }

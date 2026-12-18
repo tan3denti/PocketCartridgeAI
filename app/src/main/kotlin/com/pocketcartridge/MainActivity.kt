@@ -14,6 +14,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
@@ -35,11 +37,15 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -64,6 +70,11 @@ private enum class ResponseMode(val label: String, val preferenceValue: String) 
         }
     }
 }
+
+// Gemma生成パラメータの既定値（SamplerConfig）。
+private const val DEFAULT_TEMPERATURE = 1.0f
+private const val DEFAULT_TOP_P = 0.95f
+private const val DEFAULT_TOP_K = 64
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -121,8 +132,21 @@ private fun GemmaChatScreen() {
     val messages = remember { mutableStateListOf<ChatMessage>() }
     // 回答ごとのThinking展開状態を個別に管理する。
     val expandedThoughts = remember { mutableStateMapOf<Int, Boolean>() }
-    // メッセージ下の「…」メニューを開いているメッセージの番号。
-    var openMenuIndex by remember { mutableStateOf<Int?>(null) }
+    // 生成中かどうか（モデル読み込み等のisBusyとは分ける。生成中も入力はできる）。
+    var isGenerating by remember { mutableStateOf(false) }
+    var generationJob by remember { mutableStateOf<Job?>(null) }
+    var activeConversation by remember { mutableStateOf<Conversation?>(null) }
+    var cancelRequested by remember { mutableStateOf(false) }
+    // Gemmaの生成パラメータ（SamplerConfigに渡す）。設定画面で調整・保存する。
+    var temperature by remember(appPreferences) {
+        mutableFloatStateOf(appPreferences.getFloat("gemma_temperature", DEFAULT_TEMPERATURE))
+    }
+    var topP by remember(appPreferences) {
+        mutableFloatStateOf(appPreferences.getFloat("gemma_top_p", DEFAULT_TOP_P))
+    }
+    var topK by remember(appPreferences) {
+        mutableIntStateOf(appPreferences.getInt("gemma_top_k", DEFAULT_TOP_K))
+    }
     val installedCartridges = remember { mutableStateListOf<Cartridge>() }
     val activeCartridgeIds = remember { mutableStateListOf<String>() }
 
@@ -549,9 +573,49 @@ private fun GemmaChatScreen() {
             onDismissRequest = { showSettingsDialog = false },
             title = { Text("設定") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(statusText, style = MaterialTheme.typography.bodySmall)
+
+                    // --- Gemma生成パラメータ ---
                     HorizontalDivider()
+                    Text("Gemma生成パラメータ", style = MaterialTheme.typography.titleSmall)
+                    Text("temperature: ${"%.2f".format(temperature)}（0=決定的、2=自由）")
+                    Slider(
+                        value = temperature,
+                        onValueChange = {
+                            temperature = it
+                            appPreferences.edit().putFloat("gemma_temperature", it).apply()
+                        },
+                        valueRange = 0f..2f,
+                        steps = 39
+                    )
+                    Text("topP: ${"%.2f".format(topP)}")
+                    Slider(
+                        value = topP,
+                        onValueChange = {
+                            topP = it
+                            appPreferences.edit().putFloat("gemma_top_p", it).apply()
+                        },
+                        valueRange = 0.01f..1f,
+                        steps = 98
+                    )
+                    Text("topK: $topK")
+                    Slider(
+                        value = topK.toFloat(),
+                        onValueChange = {
+                            topK = it.toInt()
+                            appPreferences.edit().putInt("gemma_top_k", topK).apply()
+                        },
+                        valueRange = 1f..128f,
+                        steps = 126
+                    )
+                    Text(
+                        "次回の回答から反映されます。",
+                        style = MaterialTheme.typography.bodySmall
+                    )
                     TextButton(
                         enabled = !isBusy,
                         onClick = {
@@ -561,6 +625,24 @@ private fun GemmaChatScreen() {
                             showMaxTokensDialog = true
                         }
                     ) { Text("最大トークン数: $maxNumTokens") }
+                    // このセクションだけのリセット（生成パラメータのみ）。
+                    OutlinedButton(
+                        onClick = {
+                            temperature = DEFAULT_TEMPERATURE
+                            topP = DEFAULT_TOP_P
+                            topK = DEFAULT_TOP_K
+                            appPreferences.edit()
+                                .putFloat("gemma_temperature", DEFAULT_TEMPERATURE)
+                                .putFloat("gemma_top_p", DEFAULT_TOP_P)
+                                .putInt("gemma_top_k", DEFAULT_TOP_K)
+                                .apply()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("生成パラメータを既定値に戻す") }
+
+                    // --- モデル ---
+                    HorizontalDivider()
+                    Text("モデル", style = MaterialTheme.typography.titleSmall)
                     TextButton(
                         enabled = !isBusy,
                         onClick = {
@@ -585,9 +667,17 @@ private fun GemmaChatScreen() {
                             )
                         }
                     }
+                    // このセクションだけのリセット（モデルファイルは消さず、翻訳をOFFに戻す）。
+                    OutlinedButton(
+                        onClick = { useTranslation = false },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("モデル設定をリセット（翻訳OFF）") }
+
+                    // --- メモリとチャット ---
                     HorizontalDivider()
+                    Text("メモリとチャット", style = MaterialTheme.typography.titleSmall)
                     TextButton(
-                        enabled = !isBusy,
+                        enabled = !isBusy && !isGenerating,
                         onClick = {
                             showSettingsDialog = false
                             showResetDialog = true
@@ -636,6 +726,216 @@ private fun GemmaChatScreen() {
         )
     }
 
+
+    // 回答生成（新規送信と「別の回答」の両方から使う）。
+    // streamingIndexのメッセージを生成中のプレースホルダーとして書き換えていく。
+    fun startGeneration(userMessage: String, streamingIndex: Int) {
+        followBottom = true
+        val activeCarts = installedCartridges.filter { it.manifest.cartridgeId in activeCartridgeIds }
+        val translate = useTranslation && translator != null
+        val activeTranslator = translator
+        val activeEngine = engine
+        val selectedResponseMode = responseMode
+        val useThinking = selectedResponseMode == ResponseMode.THINKING
+        // Thinking生成中から中身が見えるよう、最初から展開しておく。
+        if (useThinking) expandedThoughts[streamingIndex] = true
+        val responseModeStatus = selectedResponseMode.label
+        val maxTokensForMemory = maxNumTokens
+        val samplerConfig = SamplerConfig(
+            topK = topK,
+            topP = topP.toDouble(),
+            temperature = temperature.toDouble()
+        )
+        cancelRequested = false
+        generationJob = scope.launch {
+            isGenerating = true
+            statusText = "回答生成中（$responseModeStatus）"
+            try {
+                val reply = withContext(Dispatchers.IO) {
+                    // Rebuild compact English memory before every answer.
+                    // Its output-token limit is one fifth of maxNumTokens.
+                    val memoryText = try {
+                        conversationMemoryManager.rebuildMemoryForTurn(
+                            engine = activeEngine!!,
+                            maxNumTokens = maxTokensForMemory,
+                            currentUserMessage = userMessage
+                        )
+                    } catch (_: Exception) {
+                        conversationMemoryManager.loadMemory()
+                    }
+
+                    val requestPrompt = if (activeCarts.isEmpty()) {
+                        userMessage
+                    } else {
+                        // カートリッジ横断で知識を統合し、質問文の重複を避ける。
+                        // 各カートリッジ内の順位（index）が小さいものを優先する。
+                        val ranked = activeCarts.flatMapIndexed { cartIndex, cartridge ->
+                            cartridgeManager.searchKnowledge(cartridge, userMessage)
+                                .mapIndexed { entryIndex, entry ->
+                                    Triple(cartridge, entry, entryIndex * 100 + cartIndex)
+                                }
+                        }.sortedBy { it.third }
+
+                        // 知識に使う文字数の上限。日本語は概ね1文字≒1トークンとして、
+                        // 全体の約40%相当を知識に割り当てる概算。
+                        val knowledgeCharBudget =
+                            (maxTokensForMemory * 2 / 5).coerceAtLeast(500)
+                        val seen = mutableSetOf<String>()
+                        val selected = mutableListOf<KnowledgeEntry>()
+                        var usedChars = 0
+                        for ((cartridge, entry, _) in ranked) {
+                            // 同じ知識が複数カートリッジに入っていても1回だけ使う。
+                            val dedupKey = entry.title.lowercase() + "|" +
+                                entry.content.replace(Regex("\\s+"), " ").take(200)
+                            if (!seen.add(dedupKey)) continue
+                            val annotated = entry.copy(
+                                source = "${cartridge.manifest.name} / ${entry.source}"
+                            )
+                            val entryChars = annotated.title.length +
+                                annotated.content.length + annotated.source.length + 16
+                            if (usedChars + entryChars <= knowledgeCharBudget) {
+                                selected.add(annotated)
+                                usedChars += entryChars
+                            } else if (selected.isEmpty()) {
+                                // 最上位の知識だけでも入るよう、本文を切り詰めて入れる。
+                                val room = (knowledgeCharBudget - 16 -
+                                    annotated.title.length - annotated.source.length)
+                                    .coerceAtLeast(0)
+                                if (room > 0) {
+                                    selected.add(
+                                        annotated.copy(content = annotated.content.take(room))
+                                    )
+                                }
+                                break
+                            }
+                            // 予算超過分は順位の後ろから落とす（ここでは単に採用しない）。
+                        }
+                        if (selected.isEmpty()) {
+                            userMessage
+                        } else {
+                            // テンプレートは先頭カートリッジのものを使い、質問は1回だけ含める。
+                            cartridgeManager.buildPrompt(
+                                activeCarts.first(),
+                                userMessage,
+                                selected
+                            )
+                        }
+                    }
+                    var prompt = buildString {
+                        appendLine("INTERNAL CONVERSATION MEMORY (English; context only):")
+                        if (memoryText.isNotBlank()) appendLine(memoryText)
+                        else appendLine("No saved memory yet.")
+                        appendLine()
+                        appendLine("CURRENT REQUEST:")
+                        appendLine(requestPrompt)
+                        appendLine()
+                        appendLine("INSTRUCTIONS:")
+                        appendLine("Answer in the same language as the current request. Do not expose the internal memory block.")
+                        // 既知の定数を「情報不足」として計算放棄しないための指示。
+                        appendLine("For questions involving well-known constants or distances (for example, the distance to the Moon), use standard approximate values instead of saying the information is missing.")
+                        appendLine("If some details are ambiguous, state a reasonable assumption explicitly and still give a calculated answer. Do not end with only saying it is impossible to calculate.")
+                        // 計算不要な質問で空のcalcブロックや計算注記を書かないようにする。
+                        appendLine("Only include a calc block when the current request actually requires a numeric calculation. If no calculation is needed, do not include a calc block and do not mention calculations, calc blocks, or previous tasks at all; just answer the question.")
+                        // 計算はアプリ側の計算機（Calculator）で検算する。
+                        appendLine("For calculations, include a fenced code block tagged calc with one assignment per line, including unit conversions (for example: distance_cm = 384400 * 1000 * 100). The app evaluates the calc block with a calculator and appends the verified results, so do not do arithmetic only in your head.")
+                        // calcブロックの文法を明示する。Python風記法も計算機側で受け付ける。
+                        appendLine("Calc block grammar: one statement per line, either 'name = expression' or a bare expression. Variable names are ASCII letters, digits and underscores; pi, e and tau are constants and cannot be assigned. Numbers are plain decimals or scientific notation (1.5e3); do not use thousands separators (write 384400, not 384,400; commas only separate function arguments). Always write * explicitly (2 * pi, not 2pi).")
+                        appendLine("Operators: + - * / % (remainder), // (floor division, for quotients), ^ or ** (power, right-associative), parentheses, unary minus. Functions: sqrt, abs, floor, ceil, round(x) or round(x, digits), int, float, sin, cos, tan, asin, acos, atan, log, ln, log10, exp, min, max, pow, print. Angles are in radians; log and ln are natural logarithms, use log10 for base 10. A # starts a comment. math.sqrt style prefixes and full-width digits are also accepted.")
+                        appendLine("Example calc block:")
+                        appendLine("```calc")
+                        appendLine("dividend = 473839")
+                        appendLine("divisor = 3")
+                        appendLine("quotient = dividend // divisor")
+                        appendLine("remainder = dividend % divisor")
+                        appendLine("```")
+                        append("The calc block is hidden from the user and only the verified results are shown, so after the block write the final answer in plain words using those results. Do not repeat the calc block or its lines outside it.")
+                    }
+                    if (translate) prompt = activeTranslator!!.toEnglish(prompt)
+
+                    val conversation = activeEngine!!.createConversation(
+                        ConversationConfig(
+                            thinkingConfig = ThinkingConfig(
+                                enableThinking = useThinking,
+                                thinkingTokenBudget = if (useThinking) -1 else 0
+                            )
+                        )
+                    )
+                    val (rawAnswer, rawThought, wasTruncated) = try {
+                        // Thinkingは thought チャンネル、回答は本文として
+                        // 別々に届くので、生成できたところまで随時表示する。
+                        // calc検算とLaTeX除去は完了後にまとめて適用する。
+                        val answerBuilder = StringBuilder()
+                        val thoughtBuilder = StringBuilder()
+                        var truncated = false
+                        conversation.sendMessageAsync(prompt).collect { chunk ->
+                            chunk.channels["thought"]?.takeIf { it.isNotEmpty() }?.let { thoughtChunk ->
+                                thoughtBuilder.append(thoughtChunk)
+                                statusText = "Thinking生成中（$responseModeStatus）"
+                                messages[streamingIndex] = ChatMessage(
+                                    false,
+                                    answerBuilder.toString(),
+                                    thoughtBuilder.toString(),
+                                    false,
+                                    true
+                                )
+                            }
+                            val answerChunk = chunk.toString()
+                            if (answerChunk.isNotEmpty()) {
+                                answerBuilder.append(answerChunk)
+                                statusText = "回答生成中（$responseModeStatus）"
+                                messages[streamingIndex] = ChatMessage(
+                                    false,
+                                    answerBuilder.toString(),
+                                    thoughtBuilder.toString().takeIf { it.isNotBlank() },
+                                    false,
+                                    true
+                                )
+                            }
+                            if (readFinishReasonCompat(chunk) == "max_tokens") {
+                                truncated = true
+                            }
+                        }
+                        Triple(
+                            answerBuilder.toString(),
+                            thoughtBuilder.toString().takeIf { it.isNotBlank() },
+                            useThinking && truncated
+                        )
+                    } finally {
+                        conversation.close()
+                    }
+
+                    val finalAnswer = if (translate) {
+                        translateKeepingCode(activeTranslator!!, rawAnswer)
+                    } else {
+                        rawAnswer
+                    }
+                    Triple(finalAnswer, rawThought, wasTruncated)
+                }
+                val (rawReplyText, thoughtText, wasTruncated) = reply
+                val replyText = appendCalcVerification(rawReplyText)
+                runCatching { conversationMemoryManager.saveTurn(userMessage, replyText) }
+                messages[streamingIndex] =
+                    ChatMessage(false, replyText, thoughtText, wasTruncated)
+                statusText = "待機中"
+            } catch (e: Exception) {
+                messages[streamingIndex] =
+                    ChatMessage(false, "エラー: ${e.javaClass.simpleName}:${e.message}")
+                statusText = "エラー発生"
+            } finally {
+                isBusy = false
+            }
+        }
+
+    }
+
+    fun stopGeneration() {
+        cancelRequested = true
+        // Flowの収集を止めるだけではエンジン側の生成は止まらないので、
+        // LiteRT-LMのcancelProcess()で生成自体を止める。
+        activeConversation?.cancelProcess()
+        generationJob?.cancel()
+    }
+
     Column(Modifier.fillMaxSize().padding(12.dp)) {
         // 上部はカートリッジと歯車（設定）だけに絞る。
         Row(
@@ -653,7 +953,7 @@ private fun GemmaChatScreen() {
                 Text("⚙", style = MaterialTheme.typography.titleLarge)
             }
         }
-        if (isBusy) {
+        if (isBusy || isGenerating) {
             Spacer(Modifier.height(4.dp))
             LinearProgressIndicator(Modifier.fillMaxWidth())
         }
@@ -730,25 +1030,11 @@ private fun GemmaChatScreen() {
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.End
                             ) {
-                                Box {
-                                    TextButton(
-                                        onClick = { openMenuIndex = messageIndex },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(28.dp)
-                                    ) { Text("…") }
-                                    DropdownMenu(
-                                        expanded = openMenuIndex == messageIndex,
-                                        onDismissRequest = { openMenuIndex = null }
-                                    ) {
-                                        DropdownMenuItem(
-                                            text = { Text("コピー") },
-                                            onClick = {
-                                                clipboard.setText(AnnotatedString(message.text))
-                                                openMenuIndex = null
-                                            }
-                                        )
-                                    }
-                                }
+                                TextButton(
+                                    onClick = { clipboard.setText(AnnotatedString(message.text)) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(28.dp)
+                                ) { Text("コピー") }
                             }
                         }
                     } else Column {
@@ -810,52 +1096,52 @@ private fun GemmaChatScreen() {
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box {
+                        TextButton(
+                            onClick = { clipboard.setText(AnnotatedString(message.text)) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.height(28.dp)
+                        ) { Text("コピー") }
+                        val rowThought = message.thought.orEmpty()
+                        if (rowThought.isNotBlank()) {
+                            val isExpanded = expandedThoughts[messageIndex] == true
                             TextButton(
-                                onClick = { openMenuIndex = messageIndex },
+                                onClick = { expandedThoughts[messageIndex] = !isExpanded },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                 modifier = Modifier.height(28.dp)
-                            ) { Text("…") }
-                            DropdownMenu(
-                                expanded = openMenuIndex == messageIndex,
-                                onDismissRequest = { openMenuIndex = null }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("コピー") },
-                                    onClick = {
-                                        clipboard.setText(AnnotatedString(message.text))
-                                        openMenuIndex = null
+                            ) { Text(if (isExpanded) "Thinkingを閉じる" else "Thinkingを表示") }
+                            TextButton(
+                                onClick = {
+                                    val block = buildString {
+                                        append("<think>\n")
+                                        append(rowThought)
+                                        if (!rowThought.endsWith("\n")) append('\n')
+                                        append("</think>")
                                     }
-                                )
-                                val menuThought = message.thought.orEmpty()
-                                if (menuThought.isNotBlank()) {
-                                    val isExpanded = expandedThoughts[messageIndex] == true
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(if (isExpanded) "Thinkingを閉じる" else "Thinkingを表示")
-                                        },
-                                        onClick = {
-                                            expandedThoughts[messageIndex] = !isExpanded
-                                            openMenuIndex = null
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Thinkingをコピー") },
-                                        onClick = {
-                                            val block = buildString {
-                                                append("<think>\n")
-                                                append(menuThought)
-                                                if (!menuThought.endsWith("\n")) append('\n')
-                                                append("</think>")
-                                            }
-                                            clipboard.setText(AnnotatedString(block))
-                                            openMenuIndex = null
-                                        }
-                                    )
-                                }
-                            }
+                                    clipboard.setText(AnnotatedString(block))
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(28.dp)
+                            ) { Text("Thinkingをコピー") }
+                        }
+                        // 別の回答: 最後のGemma回答だけ、直前のユーザーメッセージで再生成する。
+                        if (messageIndex == messages.lastIndex && !message.isStreaming) {
+                            TextButton(
+                                enabled = !isBusy && !isGenerating,
+                                onClick = {
+                                    val prevUser = messages.getOrNull(messageIndex - 1)
+                                        ?.takeIf { it.isUser }?.text
+                                    if (prevUser != null) {
+                                        messages[messageIndex] =
+                                            ChatMessage(false, "", null, false, true)
+                                        startGeneration(prevUser, messageIndex)
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(28.dp)
+                            ) { Text("別の回答") }
                         }
                     }
                     }
@@ -894,210 +1180,26 @@ private fun GemmaChatScreen() {
                     value = inputText,
                     onValueChange = { inputText = it },
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text("メッセージを入力...") },
-                    enabled = !isBusy
+                    placeholder = { Text("メッセージを入力...") }
+                    // 生成中でも入力できる（送信は完了/中止後）。
                 )
                 Spacer(Modifier.width(8.dp))
-                Button(
-                    enabled = !isBusy && inputText.isNotBlank(),
-                    onClick = {
-                        followBottom = true
-                        val userMessage = inputText
-                        inputText = ""
-                        messages.add(ChatMessage(true, userMessage))
-                        // 生成途中のThinking/回答をそのまま見せるためのプレースホルダー。
-                        val streamingIndex = messages.size
-                        messages.add(ChatMessage(false, "", null, false, true))
-                        val activeCarts = installedCartridges.filter { it.manifest.cartridgeId in activeCartridgeIds }
-                        val translate = useTranslation && translator != null
-                        val activeTranslator = translator
-                        val activeEngine = engine
-                        val selectedResponseMode = responseMode
-                        val useThinking = selectedResponseMode == ResponseMode.THINKING
-                        // Thinking生成中から中身が見えるよう、最初から展開しておく。
-                        if (useThinking) expandedThoughts[streamingIndex] = true
-                        val responseModeStatus = selectedResponseMode.label
-                        val maxTokensForMemory = maxNumTokens
-                        scope.launch {
-                            isBusy = true
-                            statusText = "回答生成中（$responseModeStatus）"
-                            try {
-                                val reply = withContext(Dispatchers.IO) {
-                                    // Rebuild compact English memory before every answer.
-                                    // Its output-token limit is one fifth of maxNumTokens.
-                                    val memoryText = try {
-                                        conversationMemoryManager.rebuildMemoryForTurn(
-                                            engine = activeEngine!!,
-                                            maxNumTokens = maxTokensForMemory,
-                                            currentUserMessage = userMessage
-                                        )
-                                    } catch (_: Exception) {
-                                        conversationMemoryManager.loadMemory()
-                                    }
-
-                                    val requestPrompt = if (activeCarts.isEmpty()) {
-                                        userMessage
-                                    } else {
-                                        // カートリッジ横断で知識を統合し、質問文の重複を避ける。
-                                        // 各カートリッジ内の順位（index）が小さいものを優先する。
-                                        val ranked = activeCarts.flatMapIndexed { cartIndex, cartridge ->
-                                            cartridgeManager.searchKnowledge(cartridge, userMessage)
-                                                .mapIndexed { entryIndex, entry ->
-                                                    Triple(cartridge, entry, entryIndex * 100 + cartIndex)
-                                                }
-                                        }.sortedBy { it.third }
-
-                                        // 知識に使う文字数の上限。日本語は概ね1文字≒1トークンとして、
-                                        // 全体の約40%相当を知識に割り当てる概算。
-                                        val knowledgeCharBudget =
-                                            (maxTokensForMemory * 2 / 5).coerceAtLeast(500)
-                                        val seen = mutableSetOf<String>()
-                                        val selected = mutableListOf<KnowledgeEntry>()
-                                        var usedChars = 0
-                                        for ((cartridge, entry, _) in ranked) {
-                                            // 同じ知識が複数カートリッジに入っていても1回だけ使う。
-                                            val dedupKey = entry.title.lowercase() + "|" +
-                                                entry.content.replace(Regex("\\s+"), " ").take(200)
-                                            if (!seen.add(dedupKey)) continue
-                                            val annotated = entry.copy(
-                                                source = "${cartridge.manifest.name} / ${entry.source}"
-                                            )
-                                            val entryChars = annotated.title.length +
-                                                annotated.content.length + annotated.source.length + 16
-                                            if (usedChars + entryChars <= knowledgeCharBudget) {
-                                                selected.add(annotated)
-                                                usedChars += entryChars
-                                            } else if (selected.isEmpty()) {
-                                                // 最上位の知識だけでも入るよう、本文を切り詰めて入れる。
-                                                val room = (knowledgeCharBudget - 16 -
-                                                    annotated.title.length - annotated.source.length)
-                                                    .coerceAtLeast(0)
-                                                if (room > 0) {
-                                                    selected.add(
-                                                        annotated.copy(content = annotated.content.take(room))
-                                                    )
-                                                }
-                                                break
-                                            }
-                                            // 予算超過分は順位の後ろから落とす（ここでは単に採用しない）。
-                                        }
-                                        if (selected.isEmpty()) {
-                                            userMessage
-                                        } else {
-                                            // テンプレートは先頭カートリッジのものを使い、質問は1回だけ含める。
-                                            cartridgeManager.buildPrompt(
-                                                activeCarts.first(),
-                                                userMessage,
-                                                selected
-                                            )
-                                        }
-                                    }
-                                    var prompt = buildString {
-                                        appendLine("INTERNAL CONVERSATION MEMORY (English; context only):")
-                                        if (memoryText.isNotBlank()) appendLine(memoryText)
-                                        else appendLine("No saved memory yet.")
-                                        appendLine()
-                                        appendLine("CURRENT REQUEST:")
-                                        appendLine(requestPrompt)
-                                        appendLine()
-                                        appendLine("INSTRUCTIONS:")
-                                        appendLine("Answer in the same language as the current request. Do not expose the internal memory block.")
-                                        // 既知の定数を「情報不足」として計算放棄しないための指示。
-                                        appendLine("For questions involving well-known constants or distances (for example, the distance to the Moon), use standard approximate values instead of saying the information is missing.")
-                                        appendLine("If some details are ambiguous, state a reasonable assumption explicitly and still give a calculated answer. Do not end with only saying it is impossible to calculate.")
-                                        // 計算不要な質問で空のcalcブロックや計算注記を書かないようにする。
-                                        appendLine("Only include a calc block when the current request actually requires a numeric calculation. If no calculation is needed, do not include a calc block and do not mention calculations, calc blocks, or previous tasks at all; just answer the question.")
-                                        // 計算はアプリ側の計算機（Calculator）で検算する。
-                                        appendLine("For calculations, include a fenced code block tagged calc with one assignment per line, including unit conversions (for example: distance_cm = 384400 * 1000 * 100). The app evaluates the calc block with a calculator and appends the verified results, so do not do arithmetic only in your head.")
-                                        // calcブロックの文法を明示する。Python風記法も計算機側で受け付ける。
-                                        appendLine("Calc block grammar: one statement per line, either 'name = expression' or a bare expression. Variable names are ASCII letters, digits and underscores; pi, e and tau are constants and cannot be assigned. Numbers are plain decimals or scientific notation (1.5e3); do not use thousands separators (write 384400, not 384,400; commas only separate function arguments). Always write * explicitly (2 * pi, not 2pi).")
-                                        appendLine("Operators: + - * / % (remainder), // (floor division, for quotients), ^ or ** (power, right-associative), parentheses, unary minus. Functions: sqrt, abs, floor, ceil, round(x) or round(x, digits), int, float, sin, cos, tan, asin, acos, atan, log, ln, log10, exp, min, max, pow, print. Angles are in radians; log and ln are natural logarithms, use log10 for base 10. A # starts a comment. math.sqrt style prefixes and full-width digits are also accepted.")
-                                        appendLine("Example calc block:")
-                                        appendLine("```calc")
-                                        appendLine("dividend = 473839")
-                                        appendLine("divisor = 3")
-                                        appendLine("quotient = dividend // divisor")
-                                        appendLine("remainder = dividend % divisor")
-                                        appendLine("```")
-                                        append("The calc block is hidden from the user and only the verified results are shown, so after the block write the final answer in plain words using those results. Do not repeat the calc block or its lines outside it.")
-                                    }
-                                    if (translate) prompt = activeTranslator!!.toEnglish(prompt)
-
-                                    val conversation = activeEngine!!.createConversation(
-                                        ConversationConfig(
-                                            thinkingConfig = ThinkingConfig(
-                                                enableThinking = useThinking,
-                                                thinkingTokenBudget = if (useThinking) -1 else 0
-                                            )
-                                        )
-                                    )
-                                    val (rawAnswer, rawThought, wasTruncated) = try {
-                                        // Thinkingは thought チャンネル、回答は本文として
-                                        // 別々に届くので、生成できたところまで随時表示する。
-                                        // calc検算とLaTeX除去は完了後にまとめて適用する。
-                                        val answerBuilder = StringBuilder()
-                                        val thoughtBuilder = StringBuilder()
-                                        var truncated = false
-                                        conversation.sendMessageAsync(prompt).collect { chunk ->
-                                            chunk.channels["thought"]?.takeIf { it.isNotEmpty() }?.let { thoughtChunk ->
-                                                thoughtBuilder.append(thoughtChunk)
-                                                statusText = "Thinking生成中（$responseModeStatus）"
-                                                messages[streamingIndex] = ChatMessage(
-                                                    false,
-                                                    answerBuilder.toString(),
-                                                    thoughtBuilder.toString(),
-                                                    false,
-                                                    true
-                                                )
-                                            }
-                                            val answerChunk = chunk.toString()
-                                            if (answerChunk.isNotEmpty()) {
-                                                answerBuilder.append(answerChunk)
-                                                statusText = "回答生成中（$responseModeStatus）"
-                                                messages[streamingIndex] = ChatMessage(
-                                                    false,
-                                                    answerBuilder.toString(),
-                                                    thoughtBuilder.toString().takeIf { it.isNotBlank() },
-                                                    false,
-                                                    true
-                                                )
-                                            }
-                                            if (readFinishReasonCompat(chunk) == "max_tokens") {
-                                                truncated = true
-                                            }
-                                        }
-                                        Triple(
-                                            answerBuilder.toString(),
-                                            thoughtBuilder.toString().takeIf { it.isNotBlank() },
-                                            useThinking && truncated
-                                        )
-                                    } finally {
-                                        conversation.close()
-                                    }
-
-                                    val finalAnswer = if (translate) {
-                                        translateKeepingCode(activeTranslator!!, rawAnswer)
-                                    } else {
-                                        rawAnswer
-                                    }
-                                    Triple(finalAnswer, rawThought, wasTruncated)
-                                }
-                                val (rawReplyText, thoughtText, wasTruncated) = reply
-                                val replyText = appendCalcVerification(rawReplyText)
-                                runCatching { conversationMemoryManager.saveTurn(userMessage, replyText) }
-                                messages[streamingIndex] =
-                                    ChatMessage(false, replyText, thoughtText, wasTruncated)
-                                statusText = "待機中"
-                            } catch (e: Exception) {
-                                messages[streamingIndex] =
-                                    ChatMessage(false, "エラー: ${e.javaClass.simpleName}:${e.message}")
-                                statusText = "エラー発生"
-                            } finally {
-                                isBusy = false
-                            }
+                if (isGenerating) {
+                    // Gemmaのターン中は送信ボタンが中止ボタンになる。
+                    Button(onClick = { stopGeneration() }) { Text("■ 中止") }
+                } else {
+                    Button(
+                        enabled = !isBusy && inputText.isNotBlank(),
+                        onClick = {
+                            val userMessage = inputText
+                            inputText = ""
+                            messages.add(ChatMessage(true, userMessage))
+                            val streamingIndex = messages.size
+                            messages.add(ChatMessage(false, "", null, false, true))
+                            startGeneration(userMessage, streamingIndex)
                         }
-                    }
-                ) { Text("↑") }
+                    ) { Text("↑") }
+                }
             }
         }
     }

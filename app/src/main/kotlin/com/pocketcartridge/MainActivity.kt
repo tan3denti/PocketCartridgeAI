@@ -165,14 +165,16 @@ private fun GemmaChatScreen() {
 
     LaunchedEffect(Unit) { refreshCartridges() }
 
-    // ユーザー自身のスクロールで下端から離れたら追従を止め、下端に戻ったら再開する。
+    // 賢い追従: ユーザーがスクロールし始めたら即座に追従を止める
+    // （生成中のチャンク更新で最下部へ引き戻されないように）。
+    // スクロールが止まった時点で一番下にいれば追従を再開する。
     LaunchedEffect(chatListState) {
-        snapshotFlow { chatListState.isScrollInProgress to chatListState.canScrollForward }
-            .collect { (scrolling, canScrollForward) ->
-                if (!canScrollForward) {
-                    followBottom = true
-                } else if (scrolling && !isAutoScrolling) {
+        snapshotFlow { chatListState.isScrollInProgress }
+            .collect { scrolling ->
+                if (scrolling && !isAutoScrolling) {
                     followBottom = false
+                } else if (!scrolling && !chatListState.canScrollForward) {
+                    followBottom = true
                 }
             }
     }
@@ -180,7 +182,7 @@ private fun GemmaChatScreen() {
     // 新メッセージ・ストリーミング生成中は下端へ追従する。
     val lastMessage = messages.lastOrNull()
     LaunchedEffect(messages.size, lastMessage?.text?.length, lastMessage?.thought?.length) {
-        if (followBottom && messages.isNotEmpty()) {
+        if (followBottom && !chatListState.isScrollInProgress && messages.isNotEmpty()) {
             isAutoScrolling = true
             try {
                 chatListState.scrollToItem(messages.lastIndex, Int.MAX_VALUE)

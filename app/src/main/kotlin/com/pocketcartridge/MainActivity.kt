@@ -7,17 +7,27 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -101,6 +111,12 @@ private fun GemmaChatScreen() {
         )
     }
     var showCartridgeDialog by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
+    var showModeSheet by remember { mutableStateOf(false) }
+    val chatListState = rememberLazyListState()
+    // 下端に追従するか。ユーザーが上にスクロールして読んでいる間は止める。
+    var followBottom by remember { mutableStateOf(true) }
+    var isAutoScrolling by remember { mutableStateOf(false) }
     val messages = remember { mutableStateListOf<ChatMessage>() }
     // 回答ごとのThinking展開状態を個別に管理する。
     val expandedThoughts = remember { mutableStateMapOf<Int, Boolean>() }
@@ -121,6 +137,31 @@ private fun GemmaChatScreen() {
     }
 
     LaunchedEffect(Unit) { refreshCartridges() }
+
+    // ユーザー自身のスクロールで下端から離れたら追従を止め、下端に戻ったら再開する。
+    LaunchedEffect(chatListState) {
+        snapshotFlow { chatListState.isScrollInProgress to chatListState.canScrollForward }
+            .collect { (scrolling, canScrollForward) ->
+                if (!canScrollForward) {
+                    followBottom = true
+                } else if (scrolling && !isAutoScrolling) {
+                    followBottom = false
+                }
+            }
+    }
+
+    // 新メッセージ・ストリーミング生成中は下端へ追従する。
+    val lastMessage = messages.lastOrNull()
+    LaunchedEffect(messages.size, lastMessage?.text?.length, lastMessage?.thought?.length) {
+        if (followBottom && messages.isNotEmpty()) {
+            isAutoScrolling = true
+            try {
+                chatListState.scrollToItem(messages.lastIndex, Int.MAX_VALUE)
+            } finally {
+                isAutoScrolling = false
+            }
+        }
+    }
 
     fun selectResponseMode(mode: ResponseMode) {
         responseMode = mode
@@ -473,72 +514,142 @@ private fun GemmaChatScreen() {
         )
     }
 
+
+    if (showResetDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetDialog = false },
+            title = { Text("リセットしますか？") },
+            text = { Text("会話メモリとチャット履歴をすべて消します。この操作は元に戻せません。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showResetDialog = false
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                conversationMemoryManager.clearAll()
+                            }
+                            messages.clear()
+                            inputText = ""
+                            statusText = "メモリとチャットをリセットしました"
+                        }
+                    }
+                ) { Text("消してリセット") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetDialog = false }) { Text("キャンセル") }
+            }
+        )
+    }
+
+    if (showSettingsDialog) {
+        AlertDialog(
+            onDismissRequest = { showSettingsDialog = false },
+            title = { Text("設定") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(statusText, style = MaterialTheme.typography.bodySmall)
+                    HorizontalDivider()
+                    TextButton(
+                        enabled = !isBusy,
+                        onClick = {
+                            maxTokensInput = maxNumTokens.toString()
+                            maxTokensError = ""
+                            showSettingsDialog = false
+                            showMaxTokensDialog = true
+                        }
+                    ) { Text("最大トークン数: $maxNumTokens") }
+                    TextButton(
+                        enabled = !isBusy,
+                        onClick = {
+                            showSettingsDialog = false
+                            mainModelPicker.launch(arrayOf("*/*"))
+                        }
+                    ) { Text(if (hasModel(mainModelFile)) "Gemmaモデルを変更" else "Gemmaモデルを選択") }
+                    TextButton(
+                        enabled = !isBusy,
+                        onClick = {
+                            showSettingsDialog = false
+                            translatorPicker.launch(arrayOf("*/*"))
+                        }
+                    ) { Text(if (hasModel(translatorModelFile)) "翻訳モデルを変更" else "翻訳モデルを追加") }
+                    if (translator != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("翻訳", modifier = Modifier.weight(1f))
+                            Switch(
+                                checked = useTranslation,
+                                onCheckedChange = { useTranslation = it },
+                                enabled = !isBusy
+                            )
+                        }
+                    }
+                    HorizontalDivider()
+                    TextButton(
+                        enabled = !isBusy,
+                        onClick = {
+                            showSettingsDialog = false
+                            showResetDialog = true
+                        }
+                    ) { Text("メモリとチャットを消してリセット") }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSettingsDialog = false }) { Text("閉じる") }
+            }
+        )
+    }
+
+    if (showModeSheet) {
+        // 入力欄から引き上げる応答モード選択（高速=Thinking OFF / 思考=Thinking ON）。
+        AlertDialog(
+            onDismissRequest = { showModeSheet = false },
+            title = { Text("応答モード") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ResponseMode.values().forEach { mode ->
+                        val description = when (mode) {
+                            ResponseMode.FAST -> "⚡ 高速 — Thinkingなしですぐに回答"
+                            ResponseMode.THINKING -> "🧠 思考 — Thinkingしてじっくり回答"
+                        }
+                        if (responseMode == mode) {
+                            Button(
+                                onClick = { showModeSheet = false },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("$description ✓") }
+                        } else {
+                            OutlinedButton(
+                                onClick = {
+                                    selectResponseMode(mode)
+                                    showModeSheet = false
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text(description) }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showModeSheet = false }) { Text("閉じる") }
+            }
+        )
+    }
+
     Column(Modifier.fillMaxSize().padding(12.dp)) {
-        // 狭い画面でも操作ボタンが押しつぶされないよう、ヘッダーを複数段に分ける。
+        // 上部はカートリッジと歯車（設定）だけに絞る。
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(Modifier.weight(1f)) {
-                Text("PocketCartridge", style = MaterialTheme.typography.titleMedium)
-                Text(statusText, style = MaterialTheme.typography.bodySmall)
-            }
-            TextButton(
-                enabled = !isBusy,
-                onClick = {
-                    maxTokensInput = maxNumTokens.toString()
-                    maxTokensError = ""
-                    showMaxTokensDialog = true
-                }
-            ) {
-                Text("上限 $maxNumTokens")
-            }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (translator != null) {
-                FilterChip(
-                    selected = useTranslation,
-                    onClick = { useTranslation = !useTranslation },
-                    enabled = !isBusy,
-                    label = { Text(if (useTranslation) "翻訳 ON" else "翻訳 OFF") }
-                )
-            } else {
-                OutlinedButton(
-                    enabled = !isBusy,
-                    onClick = { translatorPicker.launch(arrayOf("*/*")) }
-                ) {
-                    Text("翻訳モデルを追加")
-                }
-            }
             FilledTonalButton(
                 enabled = !isBusy,
                 onClick = { showCartridgeDialog = true }
             ) {
-                Text("カートリッジ (${activeCartridgeIds.size})")
+                Text("💾 カートリッジ (${activeCartridgeIds.size})")
+            }
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = { showSettingsDialog = true }) {
+                Text("⚙", style = MaterialTheme.typography.titleLarge)
             }
         }
-
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Text("応答モード", style = MaterialTheme.typography.labelMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ResponseMode.values().forEach { mode ->
-                    FilterChip(
-                        selected = responseMode == mode,
-                        onClick = { selectResponseMode(mode) },
-                        enabled = !isBusy,
-                        label = { Text(mode.label) }
-                    )
-                }
-            }
-        }
-
         if (isBusy) {
             Spacer(Modifier.height(4.dp))
             LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -547,6 +658,8 @@ private fun GemmaChatScreen() {
 
         if (engine == null) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("PocketCartridge", style = MaterialTheme.typography.titleMedium)
+                Text(statusText, style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !isBusy,
@@ -575,21 +688,10 @@ private fun GemmaChatScreen() {
                 }
             }
         } else {
-            if (translator != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    TextButton(
-                        enabled = !isBusy,
-                        onClick = { translatorPicker.launch(arrayOf("*/*")) }
-                    ) {
-                        Text("翻訳モデルを変更")
-                    }
-                }
-            }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                state = chatListState,
+                modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 itemsIndexed(messages) { messageIndex, message ->
@@ -622,9 +724,12 @@ private fun GemmaChatScreen() {
                                     Text(message.text)
                                 }
                             } else if (message.isStreaming && message.text.isEmpty()) {
-                                Text("生成中…")
+                                TypingIndicator()
                             } else {
                                 MarkdownText(message.text)
+                                if (message.isStreaming) {
+                                    TypingIndicator()
+                                }
                             }
 
                             if (!message.isUser && message.wasTruncated) {
@@ -692,44 +797,35 @@ private fun GemmaChatScreen() {
                     }
                 }
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Spacer(Modifier.weight(1f))
-                TextButton(
-                    enabled = !isBusy,
-                    onClick = { showResetDialog = true }
-                ) {
-                    Text("メモリとチャットを消してリセット")
-                }
-            }
-            if (showResetDialog) {
-                AlertDialog(
-                    onDismissRequest = { showResetDialog = false },
-                    title = { Text("リセットしますか？") },
-                    text = { Text("会話メモリとチャット履歴をすべて消します。この操作は元に戻せません。") },
-                    confirmButton = {
-                        TextButton(
-                            onClick = {
-                                showResetDialog = false
-                                scope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        conversationMemoryManager.clearAll()
-                                    }
-                                    messages.clear()
-                                    inputText = ""
-                                    statusText = "メモリとチャットをリセットしました"
-                                }
+            if (!followBottom && messages.isNotEmpty()) {
+                FilledTonalButton(
+                    onClick = {
+                        followBottom = true
+                        scope.launch {
+                            isAutoScrolling = true
+                            try {
+                                chatListState.animateScrollToItem(messages.lastIndex, Int.MAX_VALUE)
+                            } finally {
+                                isAutoScrolling = false
                             }
-                        ) { Text("消してリセット") }
+                        }
                     },
-                    dismissButton = {
-                        TextButton(onClick = { showResetDialog = false }) { Text("キャンセル") }
-                    }
-                )
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)
+                ) { Text("↓ 最新へ") }
+            }
             }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                // 応答モードのプルアップ（高速/思考）。
+                FilledTonalButton(
+                    enabled = !isBusy,
+                    onClick = { showModeSheet = true },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        (if (responseMode == ResponseMode.THINKING) "🧠 思考" else "⚡ 高速") + " ▴"
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
                 OutlinedTextField(
                     value = inputText,
                     onValueChange = { inputText = it },
@@ -741,6 +837,7 @@ private fun GemmaChatScreen() {
                 Button(
                     enabled = !isBusy && inputText.isNotBlank(),
                     onClick = {
+                        followBottom = true
                         val userMessage = inputText
                         inputText = ""
                         messages.add(ChatMessage(true, userMessage))
@@ -936,7 +1033,7 @@ private fun GemmaChatScreen() {
                             }
                         }
                     }
-                ) { Text("送信") }
+                ) { Text("↑") }
             }
         }
     }
@@ -1026,4 +1123,38 @@ private fun stripLatex(text: String): String {
     result = result.replace(Regex("""\\frac\{([^}]*)\}\{([^}]*)\}"""), "($1/$2)")
     result = result.replace("$", "")
     return result
+}
+
+/**
+ * 生成中であることを示すドットアニメーション（タイピングインジケータ）。
+ */
+@Composable
+private fun TypingIndicator() {
+    val transition = rememberInfiniteTransition(label = "typing")
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier.padding(vertical = 4.dp)
+    ) {
+        repeat(3) { index ->
+            val progress by transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 600, delayMillis = index * 150),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "typingDot$index"
+            )
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .graphicsLayer { translationY = -6f * progress }
+                    .alpha(0.35f + 0.65f * progress)
+                    .background(MaterialTheme.colorScheme.primary, CircleShape)
+            )
+        }
+        Spacer(Modifier.width(4.dp))
+        Text("生成中", style = MaterialTheme.typography.bodySmall)
+    }
 }

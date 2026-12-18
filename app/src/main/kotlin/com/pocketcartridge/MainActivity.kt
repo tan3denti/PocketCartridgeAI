@@ -832,7 +832,7 @@ private fun GemmaChatScreen() {
                                     }
                                 )
                                 val menuThought = message.thought
-                                if (!menuThought.isNullOrBlank()) {
+                                if (menuThought != null && menuThought.isNotBlank()) {
                                     val isExpanded = expandedThoughts[messageIndex] == true
                                     DropdownMenuItem(
                                         text = {

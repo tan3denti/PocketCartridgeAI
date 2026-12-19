@@ -1,6 +1,8 @@
 package com.pocketcartridge
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import androidx.annotation.DrawableRes
@@ -13,8 +15,10 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
@@ -31,14 +35,20 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.Content
+import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
@@ -59,7 +69,9 @@ data class ChatMessage(
     val text: String,
     val thought: String? = null,
     val wasTruncated: Boolean = false,
-    val isStreaming: Boolean = false
+    val isStreaming: Boolean = false,
+    // ユーザーが添付した画像のファイルパス（Gemmaの画像入力用）。
+    val imagePath: String? = null
 )
 
 private enum class ResponseMode(val label: String, val preferenceValue: String) {
@@ -90,6 +102,7 @@ class MainActivity : ComponentActivity() {
 private fun GemmaChatScreen() {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val mainModelFile = remember { File(context.filesDir, "gemma-4-E2B-it.litertlm") }
     val translatorModelFile = remember { File(context.filesDir, "translator.litertlm") }
@@ -114,6 +127,11 @@ private fun GemmaChatScreen() {
     var statusText by remember { mutableStateOf("未起動：Gemmaモデルを選択してください（翻訳モデルは任意）") }
     var cartridgeFeedback by remember { mutableStateOf("フォルダーから作成するか、.pcartファイルを追加できます。") }
     var inputText by remember { mutableStateOf("") }
+    // 送信待ちの添付画像（アプリ内へコピー済みのファイルパス）。
+    var pendingImagePath by remember { mutableStateOf<String?>(null) }
+    // 画像入力（vision）が使えるモデルかどうか。初期化失敗時はfalseにして
+    // テキスト専用として起動し直す。
+    var visionAvailable by remember { mutableStateOf(true) }
     var isBusy by remember { mutableStateOf(false) }
     var showResetDialog by remember { mutableStateOf(false) }
     var filesChanged by remember { mutableIntStateOf(0) }
@@ -245,27 +263,45 @@ private fun GemmaChatScreen() {
         }
         return try {
             statusText = "Gemmaモデルを読み込み中..."
-            val newEngine = withContext(Dispatchers.IO) {
+            val (newEngine, visionOk) = withContext(Dispatchers.IO) {
+                // まず画像入力（vision）有効で初期化する。テキスト専用モデル等で
+                // 失敗したら、vision無しで起動し直してテキストチャットは使えるようにする。
                 val candidate = Engine(
                     EngineConfig(
                         modelPath = mainModelFile.absolutePath,
                         backend = Backend.CPU(),
-                        maxNumTokens = requestedMaxNumTokens
+                        visionBackend = Backend.CPU(),
+                        maxNumTokens = requestedMaxNumTokens,
+                        maxNumImages = 1
                     )
                 )
                 try {
                     candidate.initialize()
-                    candidate
+                    candidate to true
                 } catch (error: Exception) {
                     candidate.close()
-                    throw error
+                    val fallback = Engine(
+                        EngineConfig(
+                            modelPath = mainModelFile.absolutePath,
+                            backend = Backend.CPU(),
+                            maxNumTokens = requestedMaxNumTokens
+                        )
+                    )
+                    try {
+                        fallback.initialize()
+                        fallback to false
+                    } catch (fallbackError: Exception) {
+                        fallback.close()
+                        throw fallbackError
+                    }
                 }
             }
+            visionAvailable = visionOk
             // 新しいEngineの初期化に成功してから旧Engineを閉じる。
             val previousEngine = engine
             engine = newEngine
             previousEngine?.close()
-            statusText = "Gemma準備完了（最大トークン: $requestedMaxNumTokens）${if (translator != null) "（翻訳モデル利用可）" else ""}"
+            statusText = "Gemma準備完了（最大トークン: $requestedMaxNumTokens）${if (visionOk) "（画像入力可）" else "（画像入力不可: テキスト専用）"}${if (translator != null) "（翻訳モデル利用可）" else ""}"
             true
         } catch (e: Exception) {
             statusText = "Gemma初期化エラー: ${e.javaClass.simpleName}:${e.message}"
@@ -317,6 +353,32 @@ private fun GemmaChatScreen() {
                 statusText = "翻訳モデル読込エラー: ${e.javaClass.simpleName}:${e.message}"
             } finally {
                 isBusy = false
+            }
+        }
+    }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            try {
+                val copied = withContext(Dispatchers.IO) {
+                    val mime = context.contentResolver.getType(uri) ?: ""
+                    val ext = when {
+                        mime.contains("png") -> "png"
+                        mime.contains("webp") -> "webp"
+                        else -> "jpg"
+                    }
+                    val dir = File(context.filesDir, "attachments").apply { mkdirs() }
+                    val dest = File(dir, "img-${System.currentTimeMillis()}.$ext")
+                    val input = context.contentResolver.openInputStream(uri)
+                        ?: error("選択した画像を開けません")
+                    input.use { source -> FileOutputStream(dest).use { source.copyTo(it) } }
+                    dest
+                }
+                pendingImagePath = copied.absolutePath
+                statusText = "画像を添付しました。質問を書いて送信してください"
+            } catch (e: Exception) {
+                statusText = "画像読込エラー: ${e.javaClass.simpleName}:${e.message}"
             }
         }
     }
@@ -918,7 +980,7 @@ private fun GemmaChatScreen() {
 
     // 回答生成（新規送信と「別の回答」の両方から使う）。
     // streamingIndexのメッセージを生成中のプレースホルダーとして書き換えていく。
-    fun startGeneration(userMessage: String, streamingIndex: Int) {
+    fun startGeneration(userMessage: String, streamingIndex: Int, imagePath: String? = null) {
         if (isGenerating) return
         followBottom = true
         val activeCarts = installedCartridges.filter { it.manifest.cartridgeId in activeCartridgeIds }
@@ -1085,7 +1147,18 @@ private fun GemmaChatScreen() {
                         val answerBuilder = StringBuilder()
                         val thoughtBuilder = StringBuilder()
                         var truncated = false
-                        conversation.sendMessageAsync(prompt).collect { chunk ->
+                        // 画像がある場合は画像→テキストの順で渡す（公式推奨の並び）。
+                        val messageFlow = if (imagePath != null) {
+                            conversation.sendMessageAsync(
+                                Contents.of(
+                                    Content.ImageFile(imagePath),
+                                    Content.Text(prompt)
+                                )
+                            )
+                        } else {
+                            conversation.sendMessageAsync(prompt)
+                        }
+                        messageFlow.collect { chunk ->
                             chunk.channels["thought"]?.takeIf { it.isNotEmpty() }?.let { thoughtChunk ->
                                 thoughtBuilder.append(thoughtChunk)
                                 partialThought = thoughtBuilder.toString()
@@ -1142,7 +1215,7 @@ private fun GemmaChatScreen() {
                 }
                 val (rawReplyText, thoughtText, wasTruncated) = reply
                 val replyText = appendCalcVerification(rawReplyText)
-                runCatching { conversationMemoryManager.saveTurn(userMessage, replyText) }
+                runCatching { conversationMemoryManager.saveTurn(if (imagePath != null) "$userMessage [画像を添付した]" else userMessage, replyText) }
                 messages[streamingIndex] =
                     ChatMessage(false, replyText, thoughtText, wasTruncated)
                 statusText = "待機中"
@@ -1200,7 +1273,18 @@ private fun GemmaChatScreen() {
         generationJob?.cancel()
     }
 
-    Column(Modifier.fillMaxSize().padding(12.dp)) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .imePadding()
+            // キーボード以外をタップしたらフォーカスを外してキーボードを閉じる。
+            // これが無いと、持ち上がった画面がタップしても戻らない。
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { focusManager.clearFocus() }
+            .padding(12.dp)
+    ) {
         // 上部はカートリッジと歯車（設定）だけに絞る。
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1288,6 +1372,10 @@ private fun GemmaChatScreen() {
                                             start = 14.dp, end = 14.dp, top = 10.dp, bottom = 10.dp
                                         )
                                     ) {
+                                        message.imagePath?.let { path ->
+                                            AttachmentThumbnail(path, maxWidthDp = 260)
+                                            Spacer(Modifier.height(6.dp))
+                                        }
                                         SelectionContainer {
                                             Text(message.text)
                                         }
@@ -1406,12 +1494,16 @@ private fun GemmaChatScreen() {
                             TextButton(
                                 enabled = !isBusy && !isGenerating,
                                 onClick = {
-                                    val prevUser = messages.getOrNull(messageIndex - 1)
-                                        ?.takeIf { it.isUser }?.text
-                                    if (prevUser != null) {
+                                    val prevUserMessage = messages.getOrNull(messageIndex - 1)
+                                        ?.takeIf { it.isUser }
+                                    if (prevUserMessage != null) {
                                         messages[messageIndex] =
                                             ChatMessage(false, "", null, false, true)
-                                        startGeneration(prevUser, messageIndex)
+                                        startGeneration(
+                                            prevUserMessage.text,
+                                            messageIndex,
+                                            prevUserMessage.imagePath
+                                        )
                                     }
                                 },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
@@ -1439,6 +1531,23 @@ private fun GemmaChatScreen() {
                 ) { IconText(R.drawable.ic_arrow_downward, "最新へ") }
             }
             }
+            pendingImagePath?.let { path ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(top = 8.dp)
+                ) {
+                    AttachmentThumbnail(path, maxWidthDp = 72)
+                    Spacer(Modifier.width(8.dp))
+                    Text("画像を添付中", style = MaterialTheme.typography.bodySmall)
+                    IconButton(onClick = { pendingImagePath = null }) {
+                        Icon(
+                            painterResource(R.drawable.ic_close),
+                            contentDescription = "添付を取り消す",
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
                 // 応答モードのプルアップ（高速/思考）。
                 FilledTonalButton(
@@ -1454,7 +1563,17 @@ private fun GemmaChatScreen() {
                     Text(if (responseMode == ResponseMode.THINKING) "思考" else "高速")
                     ButtonIcon(R.drawable.ic_keyboard_arrow_up)
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(4.dp))
+                IconButton(
+                    enabled = !isBusy && visionAvailable,
+                    onClick = { imagePicker.launch(arrayOf("image/*")) }
+                ) {
+                    Icon(
+                        painterResource(R.drawable.ic_image),
+                        contentDescription = "画像を添付",
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
                 OutlinedTextField(
                     value = inputText,
                     onValueChange = { inputText = it },
@@ -1468,14 +1587,21 @@ private fun GemmaChatScreen() {
                     Button(onClick = { stopGeneration() }) { IconText(R.drawable.ic_stop, "中止") }
                 } else {
                     Button(
-                        enabled = !isBusy && inputText.isNotBlank(),
+                        enabled = !isBusy && (inputText.isNotBlank() || pendingImagePath != null),
                         onClick = {
-                            val userMessage = inputText
+                            val imagePath = pendingImagePath
+                            val userMessage = inputText.ifBlank {
+                                "この画像について説明してください"
+                            }
                             inputText = ""
-                            messages.add(ChatMessage(true, userMessage))
+                            pendingImagePath = null
+                            focusManager.clearFocus()
+                            messages.add(
+                                ChatMessage(true, userMessage, imagePath = imagePath)
+                            )
                             val streamingIndex = messages.size
                             messages.add(ChatMessage(false, "", null, false, true))
-                            startGeneration(userMessage, streamingIndex)
+                            startGeneration(userMessage, streamingIndex, imagePath)
                         }
                      ) {
                         Icon(
@@ -1579,6 +1705,43 @@ private fun stripLatex(text: String): String {
 /**
  * 生成中であることを示すドットアニメーション（タイピングインジケータ）。
  */
+/** 添付画像のサムネイル。大きなスクショでもメモリを食わないよう縮小して読む。 */
+@Composable
+private fun AttachmentThumbnail(path: String, maxWidthDp: Int) {
+    val bitmap = remember(path) { decodeThumbnail(path) }
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap.asImageBitmap(),
+            contentDescription = "添付画像",
+            contentScale = ContentScale.FillWidth,
+            modifier = Modifier
+                .widthIn(max = maxWidthDp.dp)
+                .clip(RoundedCornerShape(10.dp))
+        )
+    } else {
+        Text("[画像]", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+private fun decodeThumbnail(path: String, maxDim: Int = 640): Bitmap? {
+    return try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= maxDim ||
+            bounds.outHeight / (sample * 2) >= maxDim
+        ) {
+            sample *= 2
+        }
+        BitmapFactory.decodeFile(
+            path,
+            BitmapFactory.Options().apply { inSampleSize = sample }
+        )
+    } catch (_: Exception) {
+        null
+    }
+}
+
 /**
  * Material Symbolsのベクターアイコン（res/drawable/ic_*.xml）。
  * Material Iconsの依存（extendedは約35MB）を入れずに標準アイコンを使うため、

@@ -1313,6 +1313,33 @@ private fun GemmaChatScreen() {
                                         }
                                     }
                                 }
+                                // Thinking関連はカード内（表示エリアの近く）に置く。
+                                // カード下の列はコピーと別の回答だけにすっきりさせる。
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    TextButton(
+                                        onClick = {
+                                            expandedThoughts[messageIndex] = !isThoughtExpanded
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.heightIn(min = 40.dp)
+                                    ) {
+                                        Text(
+                                            if (isThoughtExpanded) "🧠 Thinkingを閉じる"
+                                            else "🧠 Thinkingを表示"
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(thinkingBlock))
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.heightIn(min = 40.dp)
+                                    ) { Text("📋 Thinkingをコピー") }
+                                }
                             }
                         }
                     }
@@ -1326,28 +1353,6 @@ private fun GemmaChatScreen() {
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             modifier = Modifier.heightIn(min = 40.dp)
                         ) { Text("📋 コピー") }
-                        val rowThought = message.thought.orEmpty()
-                        if (rowThought.isNotBlank()) {
-                            val isExpanded = expandedThoughts[messageIndex] == true
-                            TextButton(
-                                onClick = { expandedThoughts[messageIndex] = !isExpanded },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.heightIn(min = 40.dp)
-                            ) { Text(if (isExpanded) "🧠 Thinkingを閉じる" else "🧠 Thinkingを表示") }
-                            TextButton(
-                                onClick = {
-                                    val block = buildString {
-                                        append("<think>\n")
-                                        append(rowThought)
-                                        if (!rowThought.endsWith("\n")) append('\n')
-                                        append("</think>")
-                                    }
-                                    clipboard.setText(AnnotatedString(block))
-                                },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.heightIn(min = 40.dp)
-                            ) { Text("📋 Thinkingをコピー") }
-                        }
                         // 別の回答: 最後のGemma回答だけ、直前のユーザーメッセージで再生成する。
                         if (messageIndex == messages.lastIndex && !message.isStreaming) {
                             TextButton(

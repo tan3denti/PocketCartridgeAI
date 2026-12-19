@@ -347,7 +347,7 @@ private fun GemmaChatScreen() {
                         statusText = "カートリッジ作成・追加完了"
                     }
                     is CartridgeResult.Failure -> {
-                        cartridgeFeedback = "追加できませんでした: \${installed.message}"
+                        cartridgeFeedback = "追加できませんでした: ${installed.message}"
                         statusText = cartridgeFeedback
                     }
                 }
@@ -710,8 +710,8 @@ private fun GemmaChatScreen() {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ResponseMode.values().forEach { mode ->
                         val description = when (mode) {
-                            ResponseMode.FAST -> "⚡ 高速 — Thinkingなしですぐに回答"
-                            ResponseMode.THINKING -> "🧠 思考 — Thinkingしてじっくり回答"
+                            ResponseMode.FAST -> "高速 — Thinkingなしですぐに回答"
+                            ResponseMode.THINKING -> "思考 — Thinkingしてじっくり回答"
                         }
                         if (responseMode == mode) {
                             Button(
@@ -1260,7 +1260,7 @@ private fun GemmaChatScreen() {
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                 ) {
                     Text(
-                        (if (responseMode == ResponseMode.THINKING) "🧠 思考" else "⚡ 高速") + " ▴"
+                        (if (responseMode == ResponseMode.THINKING) "思考" else "高速") + " ▴"
                     )
                 }
                 Spacer(Modifier.width(8.dp))

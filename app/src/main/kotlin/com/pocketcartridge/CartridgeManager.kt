@@ -14,7 +14,8 @@ import java.util.zip.ZipInputStream
 class CartridgeManager(private val context: Context) {
     private val cartridgesDirectory = File(context.filesDir, "cartridges").apply { mkdirs() }
 
-    private companion object {
+    // 内蔵テンプレートを編集ダイアログ（MainActivity）から参照するため公開する。
+    companion object {
         // 悪意ある.pcart（ZIP爆弾・巨大ファイル）から端末を守るための上限。
         const val MAX_PCART_BYTES = 512L * 1024 * 1024
         const val MAX_EXTRACTED_BYTES = 512L * 1024 * 1024
@@ -27,8 +28,21 @@ class CartridgeManager(private val context: Context) {
         // template編集前の原本を退避するファイル名（.pcart再パック時には含めない）。
         const val ORIGINAL_PROMPTS_NAME = "prompts.json.orig"
 
+        // 内蔵テンプレート（通常用）。templateが無いときの既定文も兼ねる。
         const val DEFAULT_TEMPLATE =
             "要約に基づいてAndroid向けのコードを生成してください。\n\nリクエスト:\n{{user_request}}\n\n参考情報:\n{{knowledge}}"
+
+        // 内蔵テンプレート（ロールプレイ用）。
+        // カートリッジにキャラクター設定や世界観を入れておくと、
+        // {{knowledge}}として渡された中身を読んでなりきって答える。
+        const val ROLEPLAY_TEMPLATE =
+            "下のカートリッジの中身を読んで、それになりきって答えてください。\n" +
+                "キャラクター設定や世界観が書かれていたら、その性格・口調・知識を守って一貫して振る舞ってください。" +
+                "設定に無いことは、なりきったまま自然に答えてください。" +
+                "中身が無いときは、無理に設定を作らず自然に答えてください。" +
+                "説明や注釈は付けず、本人として話してください。\n\n" +
+                "カートリッジの中身:\n{{knowledge}}\n\n" +
+                "相手のメッセージ:\n{{user_request}}"
     }
 
     /** cartridge_idとして安全か（パス区切りや".."による脱出を防ぐ）。 */

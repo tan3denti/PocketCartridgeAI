@@ -601,6 +601,28 @@ private fun GemmaChatScreen() {
                         "プレースホルダ:\n{{user_request}} = あなたのメッセージ\n{{knowledge}} = 検索で見つかった知識（無いときは「関連するローカル知識はありません」）",
                         style = MaterialTheme.typography.bodySmall
                     )
+                    // 内蔵テンプレート。押すと編集欄に入るだけで、保存するまで反映されない。
+                    Text(
+                        "内蔵テンプレート（押すと編集欄に入ります）:",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TextButton(
+                            enabled = !isBusy,
+                            onClick = { templateDraft = CartridgeManager.DEFAULT_TEMPLATE },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.heightIn(min = 40.dp)
+                        ) { Text("📚 通常用") }
+                        TextButton(
+                            enabled = !isBusy,
+                            onClick = { templateDraft = CartridgeManager.ROLEPLAY_TEMPLATE },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.heightIn(min = 40.dp)
+                        ) { Text("🎭 ロールプレイ用") }
+                    }
                     OutlinedTextField(
                         value = templateDraft,
                         onValueChange = { templateDraft = it },

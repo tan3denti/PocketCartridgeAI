@@ -3,6 +3,7 @@ package com.pocketcartridge
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
+import androidx.annotation.DrawableRes
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -33,6 +34,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -536,7 +538,7 @@ private fun GemmaChatScreen() {
                                             },
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                             modifier = Modifier.heightIn(min = 40.dp)
-                                        ) { Text("✏️ template") }
+                                        ) { IconText(R.drawable.ic_edit, "template") }
                                         TextButton(
                                             enabled = !isBusy,
                                             onClick = {
@@ -556,7 +558,7 @@ private fun GemmaChatScreen() {
                                             },
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                             modifier = Modifier.heightIn(min = 40.dp)
-                                        ) { Text("💾 保存") }
+                                        ) { IconText(R.drawable.ic_download, "保存") }
                                         TextButton(
                                             enabled = !isBusy,
                                             onClick = {
@@ -566,7 +568,7 @@ private fun GemmaChatScreen() {
                                             },
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                             modifier = Modifier.heightIn(min = 40.dp)
-                                        ) { Text("🗑 削除") }
+                                        ) { IconText(R.drawable.ic_delete, "削除") }
                                     }
                                 }
                             }
@@ -586,7 +588,7 @@ private fun GemmaChatScreen() {
     if (editingCartridge != null) {
         AlertDialog(
             onDismissRequest = { if (!isBusy) editingTemplateId = null },
-            title = { Text("✏️ template編集: ${editingCartridge.manifest.name}") },
+            title = { Text("template編集: ${editingCartridge.manifest.name}") },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -615,13 +617,13 @@ private fun GemmaChatScreen() {
                             onClick = { templateDraft = CartridgeManager.DEFAULT_TEMPLATE },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             modifier = Modifier.heightIn(min = 40.dp)
-                        ) { Text("📚 通常用") }
+                        ) { IconText(R.drawable.ic_menu_book, "通常用") }
                         TextButton(
                             enabled = !isBusy,
                             onClick = { templateDraft = CartridgeManager.ROLEPLAY_TEMPLATE },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             modifier = Modifier.heightIn(min = 40.dp)
-                        ) { Text("🎭 ロールプレイ用") }
+                        ) { IconText(R.drawable.ic_theater_comedy, "ロールプレイ用") }
                     }
                     OutlinedTextField(
                         value = templateDraft,
@@ -631,11 +633,20 @@ private fun GemmaChatScreen() {
                         placeholder = { Text("例: あなたは海賊船長です。語尾に「〜じゃ」を付けて答えてください。\n\n{{user_request}}\n\n{{knowledge}}") }
                     )
                     if (!templateDraft.contains("{{user_request}}")) {
-                        Text(
-                            "⚠ {{user_request}} が無いため、保存してもメッセージは末尾に自動で付け足されます。",
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                painterResource(R.drawable.ic_warning),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "{{user_request}} が無いため、保存してもメッセージは末尾に自動で付け足されます。",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
                     }
                     if (cartridgeManager.hasOriginalTemplate(editingCartridge)) {
                         Text(
@@ -671,7 +682,7 @@ private fun GemmaChatScreen() {
                             }
                         }
                     }
-                ) { Text("💾 保存") }
+                ) { IconText(R.drawable.ic_save, "保存") }
             },
             dismissButton = {
                 Row {
@@ -700,7 +711,7 @@ private fun GemmaChatScreen() {
                                     }
                                 }
                             }
-                        ) { Text("↩ 元に戻す") }
+                        ) { IconText(R.drawable.ic_undo, "元に戻す") }
                     }
                     TextButton(
                         enabled = !isBusy,
@@ -872,11 +883,20 @@ private fun GemmaChatScreen() {
                             ResponseMode.FAST -> "高速 — Thinkingなしですぐに回答"
                             ResponseMode.THINKING -> "思考 — Thinkingしてじっくり回答"
                         }
+                        val modeIcon = if (mode == ResponseMode.THINKING) {
+                            R.drawable.ic_psychology
+                        } else {
+                            R.drawable.ic_bolt
+                        }
                         if (responseMode == mode) {
                             Button(
                                 onClick = { showModeSheet = false },
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text("$description ✓") }
+                            ) {
+                                IconText(modeIcon, description)
+                                Spacer(Modifier.width(6.dp))
+                                ButtonIcon(R.drawable.ic_check)
+                            }
                         } else {
                             OutlinedButton(
                                 onClick = {
@@ -884,7 +904,7 @@ private fun GemmaChatScreen() {
                                     showModeSheet = false
                                 },
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text(description) }
+                            ) { IconText(modeIcon, description) }
                         }
                     }
                 }
@@ -1049,7 +1069,7 @@ private fun GemmaChatScreen() {
                         )
                     )
                     val (rawAnswer, rawThought, wasTruncated) = try {
-                        // 「■ 中止」でcancelProcess()を呼べるよう保持する。
+                        // 「中止」ボタンでcancelProcess()を呼べるよう保持する。
                         synchronized(conversationLock) {
                             activeConversation = conversation
                             conversationClosing.set(false)
@@ -1190,11 +1210,15 @@ private fun GemmaChatScreen() {
                 enabled = !isBusy,
                 onClick = { showCartridgeDialog = true }
             ) {
-                Text("💾 カートリッジ (${activeCartridgeIds.size})")
+                IconText(R.drawable.ic_sd_card, "カートリッジ (${activeCartridgeIds.size})")
             }
             Spacer(Modifier.weight(1f))
             IconButton(onClick = { showSettingsDialog = true }) {
-                Text("⚙", style = MaterialTheme.typography.titleLarge)
+                Icon(
+                    painterResource(R.drawable.ic_settings),
+                    contentDescription = "設定",
+                    modifier = Modifier.size(24.dp)
+                )
             }
         }
         if (isBusy || isGenerating) {
@@ -1278,7 +1302,7 @@ private fun GemmaChatScreen() {
                                     onClick = { clipboard.setText(AnnotatedString(message.text)) },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                     modifier = Modifier.heightIn(min = 40.dp)
-                                ) { Text("📋 コピー") }
+                                ) { IconText(R.drawable.ic_content_copy, "コピー") }
                             }
                         }
                     } else Column {
@@ -1349,9 +1373,11 @@ private fun GemmaChatScreen() {
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                         modifier = Modifier.heightIn(min = 40.dp)
                                     ) {
+                                        ButtonIcon(R.drawable.ic_psychology)
+                                        Spacer(Modifier.width(6.dp))
                                         Text(
-                                            if (isThoughtExpanded) "🧠 Thinkingを閉じる"
-                                            else "🧠 Thinkingを表示"
+                                            if (isThoughtExpanded) "Thinkingを閉じる"
+                                            else "Thinkingを表示"
                                         )
                                     }
                                     TextButton(
@@ -1360,7 +1386,7 @@ private fun GemmaChatScreen() {
                                         },
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                         modifier = Modifier.heightIn(min = 40.dp)
-                                    ) { Text("📋 Thinkingをコピー") }
+                                    ) { IconText(R.drawable.ic_content_copy, "Thinkingをコピー") }
                                 }
                             }
                         }
@@ -1374,7 +1400,7 @@ private fun GemmaChatScreen() {
                             onClick = { clipboard.setText(AnnotatedString(message.text)) },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             modifier = Modifier.heightIn(min = 40.dp)
-                        ) { Text("📋 コピー") }
+                        ) { IconText(R.drawable.ic_content_copy, "コピー") }
                         // 別の回答: 最後のGemma回答だけ、直前のユーザーメッセージで再生成する。
                         if (messageIndex == messages.lastIndex && !message.isStreaming) {
                             TextButton(
@@ -1390,7 +1416,7 @@ private fun GemmaChatScreen() {
                                 },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                 modifier = Modifier.heightIn(min = 40.dp)
-                            ) { Text("🔄 別の回答") }
+                            ) { IconText(R.drawable.ic_refresh, "別の回答") }
                         }
                     }
                     }
@@ -1410,7 +1436,7 @@ private fun GemmaChatScreen() {
                         }
                     },
                     modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)
-                ) { Text("↓ 最新へ") }
+                ) { IconText(R.drawable.ic_arrow_downward, "最新へ") }
             }
             }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
@@ -1420,9 +1446,13 @@ private fun GemmaChatScreen() {
                     onClick = { showModeSheet = true },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                 ) {
-                    Text(
-                        (if (responseMode == ResponseMode.THINKING) "思考" else "高速") + " ▴"
+                    ButtonIcon(
+                        if (responseMode == ResponseMode.THINKING) R.drawable.ic_psychology
+                        else R.drawable.ic_bolt
                     )
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (responseMode == ResponseMode.THINKING) "思考" else "高速")
+                    ButtonIcon(R.drawable.ic_keyboard_arrow_up)
                 }
                 Spacer(Modifier.width(8.dp))
                 OutlinedTextField(
@@ -1435,7 +1465,7 @@ private fun GemmaChatScreen() {
                 Spacer(Modifier.width(8.dp))
                 if (isGenerating) {
                     // Gemmaのターン中は送信ボタンが中止ボタンになる。
-                    Button(onClick = { stopGeneration() }) { Text("■ 中止") }
+                    Button(onClick = { stopGeneration() }) { IconText(R.drawable.ic_stop, "中止") }
                 } else {
                     Button(
                         enabled = !isBusy && inputText.isNotBlank(),
@@ -1447,7 +1477,13 @@ private fun GemmaChatScreen() {
                             messages.add(ChatMessage(false, "", null, false, true))
                             startGeneration(userMessage, streamingIndex)
                         }
-                    ) { Text("↑") }
+                     ) {
+                        Icon(
+                            painterResource(R.drawable.ic_arrow_upward),
+                            contentDescription = "送信",
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1543,6 +1579,28 @@ private fun stripLatex(text: String): String {
 /**
  * 生成中であることを示すドットアニメーション（タイピングインジケータ）。
  */
+/**
+ * Material Symbolsのベクターアイコン（res/drawable/ic_*.xml）。
+ * Material Iconsの依存（extendedは約35MB）を入れずに標準アイコンを使うため、
+ * 必要な分だけを同梱している。色はボタンのcontent colorに追従する。
+ */
+@Composable
+private fun ButtonIcon(@DrawableRes resId: Int) {
+    Icon(
+        painterResource(resId),
+        contentDescription = null,
+        modifier = Modifier.size(18.dp)
+    )
+}
+
+/** アイコン+小ラベル。アイコンだけだと意味が伝わりにくい操作に使う。 */
+@Composable
+private fun IconText(@DrawableRes resId: Int, text: String) {
+    ButtonIcon(resId)
+    Spacer(Modifier.width(6.dp))
+    Text(text)
+}
+
 @Composable
 private fun TypingIndicator() {
     val transition = rememberInfiniteTransition(label = "typing")

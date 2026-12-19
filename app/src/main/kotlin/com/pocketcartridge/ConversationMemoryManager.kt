@@ -245,6 +245,9 @@ class ConversationMemoryManager(context: Context) :
         val conversation = engine.createConversation()
         registerConversation(conversation)
         val rewrittenMemory = try {
+            // createConversation()〜登録の間に中止されていた場合、
+            // cancelProcess()は届いていないので、生成に入る前にここで止める。
+            throwIfCancelled()
             conversation.sendMessage(
                 memoryPrompt,
                 maxOutputToken = memoryTokenBudget,
@@ -298,6 +301,9 @@ class ConversationMemoryManager(context: Context) :
         val conversation = engine.createConversation()
         registerConversation(conversation)
         val raw = try {
+            // createConversation()〜登録の間に中止されていた場合、
+            // cancelProcess()は届いていないので、生成に入る前にここで止める。
+            throwIfCancelled()
             conversation.sendMessage(
                 prompt,
                 maxOutputToken = outputTokenBudget,

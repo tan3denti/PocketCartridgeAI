@@ -139,7 +139,7 @@ private fun CodeBlock(code: String) {
                     clipboard.setText(AnnotatedString(code))
                     copied = true
                 }) {
-                    Text(if (copied) "コピーしました" else "コピー")
+                    Text(if (copied) "✓ コピーしました" else "📋 コピー")
                 }
             }
             Text(

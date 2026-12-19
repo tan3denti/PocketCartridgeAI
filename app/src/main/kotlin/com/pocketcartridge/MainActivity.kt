@@ -124,6 +124,9 @@ private fun GemmaChatScreen() {
         )
     }
     var showCartridgeDialog by remember { mutableStateOf(false) }
+    // template編集中のカートリッジIDと下書き（ロールプレイ等に使う）。
+    var editingTemplateId by remember { mutableStateOf<String?>(null) }
+    var templateDraft by remember { mutableStateOf("") }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showModeSheet by remember { mutableStateOf(false) }
     val chatListState = rememberLazyListState()
@@ -505,40 +508,66 @@ private fun GemmaChatScreen() {
                             items(installedCartridges, key = { it.manifest.cartridgeId }) { cartridge ->
                                 val id = cartridge.manifest.cartridgeId
                                 val selected = id in activeCartridgeIds
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().clickable {
-                                        if (selected) activeCartridgeIds.remove(id) else activeCartridgeIds.add(id)
-                                    }.padding(vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Checkbox(
-                                        checked = selected,
-                                        onCheckedChange = { checked ->
-                                            if (checked && id !in activeCartridgeIds) activeCartridgeIds.add(id)
-                                            if (!checked) activeCartridgeIds.remove(id)
-                                        }
-                                    )
-                                    Text(cartridge.manifest.name, modifier = Modifier.weight(1f))
-                                    TextButton(enabled = !isBusy, onClick = {
-                                        scope.launch {
-                                            isBusy = true
-                                            try {
-                                                val savedName = withContext(Dispatchers.IO) {
-                                                    PcartDownloads.saveInstalledCartridge(context, cartridge)
-                                                }
-                                                cartridgeFeedback = "ダウンロードフォルダーに $savedName を保存しました。"
-                                            } catch (e: Exception) {
-                                                cartridgeFeedback = "保存に失敗しました: ${e.javaClass.simpleName}:${e.message ?: "詳細なし"}"
-                                            } finally {
-                                                isBusy = false
+                                Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().clickable {
+                                            if (selected) activeCartridgeIds.remove(id) else activeCartridgeIds.add(id)
+                                        },
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Checkbox(
+                                            checked = selected,
+                                            onCheckedChange = { checked ->
+                                                if (checked && id !in activeCartridgeIds) activeCartridgeIds.add(id)
+                                                if (!checked) activeCartridgeIds.remove(id)
                                             }
-                                        }
-                                    }) { Text("保存") }
-                                    TextButton(enabled = !isBusy, onClick = {
-                                        cartridgeManager.delete(id)
-                                        activeCartridgeIds.remove(id)
-                                        refreshCartridges()
-                                    }) { Text("削除") }
+                                        )
+                                        Text(cartridge.manifest.name, modifier = Modifier.weight(1f))
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End
+                                    ) {
+                                        TextButton(
+                                            enabled = !isBusy && !isGenerating,
+                                            onClick = {
+                                                editingTemplateId = id
+                                                templateDraft = cartridgeManager.templateOf(cartridge)
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                            modifier = Modifier.heightIn(min = 40.dp)
+                                        ) { Text("✏️ template") }
+                                        TextButton(
+                                            enabled = !isBusy,
+                                            onClick = {
+                                                scope.launch {
+                                                    isBusy = true
+                                                    try {
+                                                        val savedName = withContext(Dispatchers.IO) {
+                                                            PcartDownloads.saveInstalledCartridge(context, cartridge)
+                                                        }
+                                                        cartridgeFeedback = "ダウンロードフォルダーに $savedName を保存しました。"
+                                                    } catch (e: Exception) {
+                                                        cartridgeFeedback = "保存に失敗しました: ${e.javaClass.simpleName}:${e.message ?: "詳細なし"}"
+                                                    } finally {
+                                                        isBusy = false
+                                                    }
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                            modifier = Modifier.heightIn(min = 40.dp)
+                                        ) { Text("💾 保存") }
+                                        TextButton(
+                                            enabled = !isBusy,
+                                            onClick = {
+                                                cartridgeManager.delete(id)
+                                                activeCartridgeIds.remove(id)
+                                                refreshCartridges()
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                            modifier = Modifier.heightIn(min = 40.dp)
+                                        ) { Text("🗑 削除") }
+                                    }
                                 }
                             }
                         }
@@ -551,6 +580,114 @@ private fun GemmaChatScreen() {
         )
     }
 
+
+    // prompts.jsonのtemplate編集（ロールプレイや口調指定などに使う）。
+    val editingCartridge = installedCartridges.firstOrNull { it.manifest.cartridgeId == editingTemplateId }
+    if (editingCartridge != null) {
+        AlertDialog(
+            onDismissRequest = { if (!isBusy) editingTemplateId = null },
+            title = { Text("✏️ template編集: ${editingCartridge.manifest.name}") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "生成のたびにこのtemplateが使われます。ロールプレイや口調の指定もここに書けます。" +
+                            "選択中カートリッジが複数ある場合は先頭のtemplateが使われます。",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "プレースホルダ:\n{{user_request}} = あなたのメッセージ\n{{knowledge}} = 検索で見つかった知識（無いときは「関連するローカル知識はありません」）",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = templateDraft,
+                        onValueChange = { templateDraft = it },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 320.dp),
+                        minLines = 8,
+                        placeholder = { Text("例: あなたは海賊船長です。語尾に「〜じゃ」を付けて答えてください。\n\n{{user_request}}\n\n{{knowledge}}") }
+                    )
+                    if (!templateDraft.contains("{{user_request}}")) {
+                        Text(
+                            "⚠ {{user_request}} が無いため、保存してもメッセージは末尾に自動で付け足されます。",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    if (cartridgeManager.hasOriginalTemplate(editingCartridge)) {
+                        Text(
+                            "編集済みです。「元に戻す」で元のtemplateに戻せます。",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isBusy && !isGenerating && templateDraft.isNotBlank(),
+                    onClick = {
+                        val target = editingCartridge
+                        val draft = templateDraft
+                        scope.launch {
+                            isBusy = true
+                            try {
+                                val result = withContext(Dispatchers.IO) {
+                                    cartridgeManager.saveTemplate(target, draft)
+                                }
+                                when (result) {
+                                    is CartridgeResult.Success -> {
+                                        refreshCartridges()
+                                        cartridgeFeedback = "templateを保存しました: ${target.manifest.name}（次回生成から有効）"
+                                        editingTemplateId = null
+                                    }
+                                    is CartridgeResult.Failure ->
+                                        cartridgeFeedback = result.message
+                                }
+                            } finally {
+                                isBusy = false
+                            }
+                        }
+                    }
+                ) { Text("💾 保存") }
+            },
+            dismissButton = {
+                Row {
+                    if (cartridgeManager.hasOriginalTemplate(editingCartridge)) {
+                        TextButton(
+                            enabled = !isBusy && !isGenerating,
+                            onClick = {
+                                val target = editingCartridge
+                                scope.launch {
+                                    isBusy = true
+                                    try {
+                                        val result = withContext(Dispatchers.IO) {
+                                            cartridgeManager.resetTemplate(target)
+                                        }
+                                        when (result) {
+                                            is CartridgeResult.Success -> {
+                                                refreshCartridges()
+                                                templateDraft = cartridgeManager.templateOf(result.cartridge)
+                                                cartridgeFeedback = "templateを元に戻しました: ${target.manifest.name}"
+                                            }
+                                            is CartridgeResult.Failure ->
+                                                cartridgeFeedback = result.message
+                                        }
+                                    } finally {
+                                        isBusy = false
+                                    }
+                                }
+                            }
+                        ) { Text("↩ 元に戻す") }
+                    }
+                    TextButton(
+                        enabled = !isBusy,
+                        onClick = { editingTemplateId = null }
+                    ) { Text("キャンセル") }
+                }
+            }
+        )
+    }
 
     if (showResetDialog) {
         AlertDialog(
@@ -840,16 +977,13 @@ private fun GemmaChatScreen() {
                             }
                             // 予算超過分は順位の後ろから落とす（ここでは単に採用しない）。
                         }
-                        if (selected.isEmpty()) {
-                            userMessage
-                        } else {
-                            // テンプレートは先頭カートリッジのものを使い、質問は1回だけ含める。
-                            cartridgeManager.buildPrompt(
-                                activeCarts.first(),
-                                userMessage,
-                                selected
-                            )
-                        }
+                        // 知識がヒットしなくてもtemplateは使う（ロールプレイや口調指定のため）。
+                        // テンプレートは先頭カートリッジのものを使い、質問は1回だけ含める。
+                        cartridgeManager.buildPrompt(
+                            activeCarts.first(),
+                            userMessage,
+                            selected
+                        )
                     }
                     var prompt = buildString {
                         appendLine("INTERNAL CONVERSATION MEMORY (English; context only):")
@@ -1120,9 +1254,9 @@ private fun GemmaChatScreen() {
                             ) {
                                 TextButton(
                                     onClick = { clipboard.setText(AnnotatedString(message.text)) },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(28.dp)
-                                ) { Text("コピー") }
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 40.dp)
+                                ) { Text("📋 コピー") }
                             }
                         }
                     } else Column {
@@ -1189,17 +1323,17 @@ private fun GemmaChatScreen() {
                     ) {
                         TextButton(
                             onClick = { clipboard.setText(AnnotatedString(message.text)) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier.height(28.dp)
-                        ) { Text("コピー") }
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.heightIn(min = 40.dp)
+                        ) { Text("📋 コピー") }
                         val rowThought = message.thought.orEmpty()
                         if (rowThought.isNotBlank()) {
                             val isExpanded = expandedThoughts[messageIndex] == true
                             TextButton(
                                 onClick = { expandedThoughts[messageIndex] = !isExpanded },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                modifier = Modifier.height(28.dp)
-                            ) { Text(if (isExpanded) "Thinkingを閉じる" else "Thinkingを表示") }
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.heightIn(min = 40.dp)
+                            ) { Text(if (isExpanded) "🧠 Thinkingを閉じる" else "🧠 Thinkingを表示") }
                             TextButton(
                                 onClick = {
                                     val block = buildString {
@@ -1210,9 +1344,9 @@ private fun GemmaChatScreen() {
                                     }
                                     clipboard.setText(AnnotatedString(block))
                                 },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                modifier = Modifier.height(28.dp)
-                            ) { Text("Thinkingをコピー") }
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.heightIn(min = 40.dp)
+                            ) { Text("📋 Thinkingをコピー") }
                         }
                         // 別の回答: 最後のGemma回答だけ、直前のユーザーメッセージで再生成する。
                         if (messageIndex == messages.lastIndex && !message.isStreaming) {
@@ -1227,9 +1361,9 @@ private fun GemmaChatScreen() {
                                         startGeneration(prevUser, messageIndex)
                                     }
                                 },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                modifier = Modifier.height(28.dp)
-                            ) { Text("別の回答") }
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.heightIn(min = 40.dp)
+                            ) { Text("🔄 別の回答") }
                         }
                     }
                     }

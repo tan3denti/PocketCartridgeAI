@@ -38,7 +38,7 @@ object PcartDownloads {
         return writeToDownloads(context, "$safeName.pcart") { output ->
             ZipOutputStream(output.buffered()).use { zip ->
                 cartridge.directory.walkTopDown()
-                    .filter { it.isFile }
+                    .filter { it.isFile && it.name != "prompts.json.orig" && !it.name.endsWith(".tmp") }
                     .sortedBy { it.relativeTo(cartridge.directory).invariantSeparatorsPath }
                     .forEach { file ->
                         val entryName = file.relativeTo(cartridge.directory).invariantSeparatorsPath

@@ -14,7 +14,8 @@ import java.util.zip.ZipInputStream
 class CartridgeManager(private val context: Context) {
     private val cartridgesDirectory = File(context.filesDir, "cartridges").apply { mkdirs() }
 
-    private companion object {
+    // 内蔵テンプレートを編集ダイアログ（MainActivity）から参照するため公開する。
+    companion object {
         // 悪意ある.pcart（ZIP爆弾・巨大ファイル）から端末を守るための上限。
         const val MAX_PCART_BYTES = 512L * 1024 * 1024
         const val MAX_EXTRACTED_BYTES = 512L * 1024 * 1024
@@ -23,6 +24,25 @@ class CartridgeManager(private val context: Context) {
 
         // cartridge_idはフォルダー名になるため、安全な文字だけに制限する。
         val CARTRIDGE_ID_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+        // template編集前の原本を退避するファイル名（.pcart再パック時には含めない）。
+        const val ORIGINAL_PROMPTS_NAME = "prompts.json.orig"
+
+        // 内蔵テンプレート（通常用）。templateが無いときの既定文も兼ねる。
+        const val DEFAULT_TEMPLATE =
+            "要約に基づいてAndroid向けのコードを生成してください。\n\nリクエスト:\n{{user_request}}\n\n参考情報:\n{{knowledge}}"
+
+        // 内蔵テンプレート（ロールプレイ用）。
+        // カートリッジにキャラクター設定や世界観を入れておくと、
+        // {{knowledge}}として渡された中身を読んでなりきって答える。
+        const val ROLEPLAY_TEMPLATE =
+            "下のカートリッジの中身を読んで、それになりきって答えてください。\n" +
+                "キャラクター設定や世界観が書かれていたら、その性格・口調・知識を守って一貫して振る舞ってください。" +
+                "設定に無いことは、なりきったまま自然に答えてください。" +
+                "中身が無いときは、無理に設定を作らず自然に答えてください。" +
+                "説明や注釈は付けず、本人として話してください。\n\n" +
+                "カートリッジの中身:\n{{knowledge}}\n\n" +
+                "相手のメッセージ:\n{{user_request}}"
     }
 
     /** cartridge_idとして安全か（パス区切りや".."による脱出を防ぐ）。 */
@@ -301,11 +321,113 @@ class CartridgeManager(private val context: Context) {
             }
         }
 
+    /** 現在のtemplate（prompts.jsonのcode_generation.template）。無ければ既定文。 */
+    fun templateOf(cartridge: Cartridge): String =
+        cartridge.prompts.optJSONObject("code_generation")?.optString("template")
+            ?.takeIf { it.isNotBlank() } ?: DEFAULT_TEMPLATE
+
+    /** 編集前の原本（prompts.json.orig）が残っているか。 */
+    fun hasOriginalTemplate(cartridge: Cartridge): Boolean =
+        File(cartridge.directory, ORIGINAL_PROMPTS_NAME).isFile
+
+    /**
+     * インストール済みカートリッジのtemplateを書き換える。
+     * 元の.pcartファイル自体は触らず、展開済みフォルダーのprompts.jsonだけを更新する。
+     * 初回編集時に元のprompts.jsonをprompts.json.origへ退避し、
+     * manifest.jsonのpromptsハッシュも更新する（更新しないと次回読み込みで
+     * SHA-256不一致になり、カートリッジが読み込めなくなるため）。
+     */
+    fun saveTemplate(cartridge: Cartridge, newTemplate: String): CartridgeResult {
+        val dir = resolveCartridgeDir(cartridge.manifest.cartridgeId)
+            ?: return CartridgeResult.Failure("不正なカートリッジIDです: ${cartridge.manifest.cartridgeId}")
+        val promptsFile = File(dir, "prompts.json")
+        if (!promptsFile.isFile) return CartridgeResult.Failure("prompts.json がありません")
+        return try {
+            val originalFile = File(dir, ORIGINAL_PROMPTS_NAME)
+            if (!originalFile.exists()) promptsFile.copyTo(originalFile)
+            val promptsJson = try {
+                JSONObject(readTextLimited(promptsFile))
+            } catch (_: Exception) {
+                JSONObject()
+            }
+            val codeGeneration = promptsJson.optJSONObject("code_generation") ?: JSONObject()
+            codeGeneration.put("template", newTemplate)
+            promptsJson.put("code_generation", codeGeneration)
+            writeTextAtomically(promptsFile, promptsJson.toString(2))
+            val newHash = sha256(promptsFile)
+            updateManifestPromptsHash(dir, newHash)
+            CartridgeResult.Success(
+                Cartridge(
+                    cartridge.manifest.copy(promptsHash = newHash),
+                    promptsJson,
+                    File(dir, "knowledge.db"),
+                    dir,
+                ),
+            )
+        } catch (error: Exception) {
+            CartridgeResult.Failure(
+                "templateの保存に失敗しました: ${error.message ?: error.javaClass.simpleName}",
+                error,
+            )
+        }
+    }
+
+    /** templateを編集前の原本（prompts.json.orig）に戻す。 */
+    fun resetTemplate(cartridge: Cartridge): CartridgeResult {
+        val dir = resolveCartridgeDir(cartridge.manifest.cartridgeId)
+            ?: return CartridgeResult.Failure("不正なカートリッジIDです: ${cartridge.manifest.cartridgeId}")
+        val originalFile = File(dir, ORIGINAL_PROMPTS_NAME)
+        if (!originalFile.isFile) {
+            return CartridgeResult.Failure("元のtemplateが残っていないため戻せません（未編集の可能性があります）")
+        }
+        return try {
+            val promptsFile = File(dir, "prompts.json")
+            writeTextAtomically(promptsFile, readTextLimited(originalFile))
+            val newHash = sha256(promptsFile)
+            updateManifestPromptsHash(dir, newHash)
+            originalFile.delete()
+            CartridgeResult.Success(
+                Cartridge(
+                    cartridge.manifest.copy(promptsHash = newHash),
+                    JSONObject(readTextLimited(promptsFile)),
+                    File(dir, "knowledge.db"),
+                    dir,
+                ),
+            )
+        } catch (error: Exception) {
+            CartridgeResult.Failure(
+                "templateを戻すのに失敗しました: ${error.message ?: error.javaClass.simpleName}",
+                error,
+            )
+        }
+    }
+
+    /** manifest.jsonのhashes.promptsだけを新しい値に更新する（他の項目は保持）。 */
+    private fun updateManifestPromptsHash(dir: File, newHash: String) {
+        val manifestFile = File(dir, "manifest.json")
+        val manifestJson = JSONObject(readTextLimited(manifestFile))
+        val hashes = manifestJson.optJSONObject("hashes") ?: JSONObject()
+        hashes.put("prompts", newHash)
+        manifestJson.put("hashes", hashes)
+        writeTextAtomically(manifestFile, manifestJson.toString(2))
+    }
+
+    /** 一時ファイルへ書いてから置き換える（書き込み途中の破損を避ける）。 */
+    private fun writeTextAtomically(file: File, text: String) {
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        tmp.writeText(text, Charsets.UTF_8)
+        if (!tmp.renameTo(file)) {
+            file.writeText(text, Charsets.UTF_8)
+            tmp.delete()
+        }
+    }
+
     fun buildPrompt(cartridge: Cartridge, userRequest: String, knowledgeEntries: List<KnowledgeEntry>): String {
-        val template = cartridge.prompts
-            .optJSONObject("code_generation")
-            ?.optString("template")
-            ?: "要約に基づいてAndroid向けのコードを生成してください。\n\nリクエスト:\n{{user_request}}\n\n参考情報:\n{{knowledge}}"
+        var template = templateOf(cartridge)
+        // 編集で{{user_request}}を消してしまっても質問自体は必ず届くようにする。
+        if (!template.contains("{{user_request}}")) {
+            template += "\n\n{{user_request}}"
+        }
 
         val knowledge = if (knowledgeEntries.isEmpty()) {
             "（関連するローカル知識はありません）"

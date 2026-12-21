@@ -1216,105 +1216,190 @@ private fun GemmaChatScreen() {
                         appendLine("quotient = dividend // divisor")
                         appendLine("remainder = dividend % divisor")
                         appendLine("```")
-                        append("The calc block is hidden from the user and only the verified results are shown, so after the block write the final answer in plain words using those results. Do not repeat the calc block or its lines outside it.")
+                        appendLine("The calc block is hidden from the user and only the verified results are shown, so after the block write the final answer in plain words. Do not repeat the calc block or its lines outside it.")
+                        // 計算で得た数は本文に直接書かせず、{\変数名/} プレースホルダーで
+                        // 書かせてシステム側が検算済みの値に置換する。本文の暗算と
+                        // 検算結果が食い違う事故（本文530本 vs 検算459）を防ぐため。
+                        appendLine("IMPORTANT: In the final answer, never write a number that came from the calc block directly. Instead write the placeholder {\\variable_name/} with the calc variable name, for example: The total is {\\final_amount/} yen. The app replaces each placeholder with the verified value. Numbers given in the question may be written directly.")
+                        append("Use placeholders for every derived number in the answer, including intermediate results you mention.")
                     }
                     if (translate) prompt = activeTranslator!!.toEnglish(prompt)
                     throwIfCancelled()
 
-                    val conversation = activeEngine.createConversation(
-                        ConversationConfig(
-                            samplerConfig = samplerConfig,
-                            thinkingConfig = ThinkingConfig(
-                                enableThinking = useThinking,
-                                thinkingTokenBudget = if (useThinking) -1 else 0
-                            )
-                        )
-                    )
-                    val (rawAnswer, rawThought, wasTruncated) = try {
-                        // 「中止」ボタンでcancelProcess()を呼べるよう保持する。
-                        synchronized(conversationLock) {
-                            activeConversation = conversation
-                            conversationClosing.set(false)
-                        }
-                        // 会話作成直前に中止されていた場合は生成に入らない。
-                        if (cancelRequested.get()) {
-                            runCatching { conversation.cancelProcess() }
-                            throw CancellationException("cancelled by user")
-                        }
-                        // Thinkingは thought チャンネル、回答は本文として
-                        // 別々に届くので、生成できたところまで随時表示する。
-                        // calc検算とLaTeX除去は完了後にまとめて適用する。
-                        val answerBuilder = StringBuilder()
-                        val thoughtBuilder = StringBuilder()
-                        var truncated = false
-                        // 画像がある場合は画像→テキストの順で渡す（公式推奨の並び）。
-                        val messageFlow = if (imagePath != null) {
-                            conversation.sendMessageAsync(
-                                Contents.of(
-                                    Content.ImageFile(imagePath),
-                                    Content.Text(prompt)
+                    // 1回分の生成。1パス目（回答+calc）と2パス目（検算を反映した
+                    // 本文の書き直し）の両方から使う。中止ボタンで止められるよう
+                    // activeConversationへの登録とcloseの競合回避もここで行う。
+                    suspend fun generateOnce(
+                        promptText: String,
+                        thinking: Boolean,
+                        sampler: SamplerConfig,
+                        statusLabel: String,
+                        keepThought: String? = null,
+                        withImage: Boolean = false
+                    ): Triple<String, String?, Boolean> {
+                        val conversation = activeEngine.createConversation(
+                            ConversationConfig(
+                                samplerConfig = sampler,
+                                thinkingConfig = ThinkingConfig(
+                                    enableThinking = thinking,
+                                    thinkingTokenBudget = if (thinking) -1 else 0
                                 )
                             )
-                        } else {
-                            conversation.sendMessageAsync(prompt)
-                        }
-                        messageFlow.collect { chunk ->
-                            chunk.channels["thought"]?.takeIf { it.isNotEmpty() }?.let { thoughtChunk ->
-                                thoughtBuilder.append(thoughtChunk)
-                                partialThought = thoughtBuilder.toString()
-                                statusText = "Thinking生成中（$responseModeStatus）"
-                                messages[streamingIndex] = ChatMessage(
-                                    false,
-                                    answerBuilder.toString(),
-                                    thoughtBuilder.toString(),
-                                    false,
-                                    true
-                                )
-                            }
-                            val answerChunk = chunk.toString()
-                            if (answerChunk.isNotEmpty()) {
-                                answerBuilder.append(answerChunk)
-                                partialAnswer = answerBuilder.toString()
-                                statusText = "回答生成中（$responseModeStatus）"
-                                messages[streamingIndex] = ChatMessage(
-                                    false,
-                                    answerBuilder.toString(),
-                                    thoughtBuilder.toString().takeIf { it.isNotBlank() },
-                                    false,
-                                    true
-                                )
-                            }
-                            if (readFinishReasonCompat(chunk) == "max_tokens") {
-                                truncated = true
-                            }
-                        }
-                        Triple(
-                            answerBuilder.toString(),
-                            thoughtBuilder.toString().takeIf { it.isNotBlank() },
-                            useThinking && truncated
                         )
-                    } finally {
-                        // close開始を先に記録し、その後にcancelProcess()が
-                        // 呼ばれないようにしてから閉じる。
-                        synchronized(conversationLock) {
-                            if (activeConversation === conversation) {
-                                activeConversation = null
+                        try {
+                            synchronized(conversationLock) {
+                                activeConversation = conversation
+                                conversationClosing.set(false)
                             }
-                            conversationClosing.set(true)
+                            if (cancelRequested.get()) {
+                                runCatching { conversation.cancelProcess() }
+                                throw CancellationException("cancelled by user")
+                            }
+                            val answerBuilder = StringBuilder()
+                            val thoughtBuilder = StringBuilder()
+                            var truncated = false
+                            val messageFlow = if (withImage && imagePath != null) {
+                                conversation.sendMessageAsync(
+                                    Contents.of(
+                                        Content.ImageFile(imagePath),
+                                        Content.Text(promptText)
+                                    )
+                                )
+                            } else {
+                                conversation.sendMessageAsync(promptText)
+                            }
+                            messageFlow.collect { chunk ->
+                                chunk.channels["thought"]?.takeIf { it.isNotEmpty() }?.let { thoughtChunk ->
+                                    thoughtBuilder.append(thoughtChunk)
+                                    if (keepThought == null) {
+                                        partialThought = thoughtBuilder.toString()
+                                    }
+                                    statusText = "Thinking生成中（$responseModeStatus）"
+                                    messages[streamingIndex] = ChatMessage(
+                                        false,
+                                        answerBuilder.toString(),
+                                        keepThought ?: thoughtBuilder.toString(),
+                                        false,
+                                        true
+                                    )
+                                }
+                                val answerChunk = chunk.toString()
+                                if (answerChunk.isNotEmpty()) {
+                                    answerBuilder.append(answerChunk)
+                                    partialAnswer = answerBuilder.toString()
+                                    statusText = statusLabel
+                                    messages[streamingIndex] = ChatMessage(
+                                        false,
+                                        answerBuilder.toString(),
+                                        keepThought
+                                            ?: thoughtBuilder.toString().takeIf { it.isNotBlank() },
+                                        false,
+                                        true
+                                    )
+                                }
+                                if (readFinishReasonCompat(chunk) == "max_tokens") {
+                                    truncated = true
+                                }
+                            }
+                            return Triple(
+                                answerBuilder.toString(),
+                                thoughtBuilder.toString().takeIf { it.isNotBlank() },
+                                thinking && truncated
+                            )
+                        } finally {
+                            synchronized(conversationLock) {
+                                if (activeConversation === conversation) {
+                                    activeConversation = null
+                                }
+                                conversationClosing.set(true)
+                            }
+                            runCatching { conversation.close() }
                         }
-                        runCatching { conversation.close() }
                     }
+
+                    val (rawAnswer, rawThought, wasTruncated) = generateOnce(
+                        promptText = prompt,
+                        thinking = useThinking,
+                        sampler = samplerConfig,
+                        statusLabel = "回答生成中（$responseModeStatus）",
+                        withImage = true
+                    )
                     throwIfCancelled()
 
-                    val finalAnswer = if (translate) {
+                    val translatedAnswer = if (translate) {
                         translateKeepingCode(activeTranslator!!, rawAnswer)
                     } else {
                         rawAnswer
                     }
+
+                    // --- 2パス目: calc検算を本文に反映する ---
+                    // 1パス目の本文は暗算で書かれていることがあり、検算結果と
+                    // 食い違う（本文530本 vs 検算459本など）。calcがある場合は
+                    // 検算済み変数を渡して本文だけ書き直させ、派生した数は
+                    // {\変数名/} プレースホルダーで書かせてシステムが置換する。
+                    val evaluation = evaluateCalcBlocks(translatedAnswer)
+                    val finalAnswer = if (evaluation.hasCalc && evaluation.variables.isNotEmpty()) {
+                        statusText = "検算結果を本文に反映中"
+                        val variableLines = evaluation.variables.entries.joinToString("\n") {
+                            "${it.key} = ${Calculator.format(it.value)}"
+                        }
+                        val rewritePrompt = buildString {
+                            appendLine("Rewrite the draft answer below so it uses the verified calculation results.")
+                            appendLine("Answer in the same language as the draft. Output only the rewritten final answer, with no calc block and no explanation of the rewrite.")
+                            appendLine("IMPORTANT: Never write a number that came from the calculation directly. Write the placeholder {\\variable_name/} instead, for example {\\final_amount/}. The app replaces placeholders with the verified values. Numbers given in the question may be written directly.")
+                            appendLine()
+                            appendLine("QUESTION:")
+                            appendLine(userMessage)
+                            appendLine()
+                            appendLine("VERIFIED VARIABLES:")
+                            appendLine(variableLines)
+                            appendLine()
+                            appendLine("DRAFT ANSWER:")
+                            append(evaluation.body)
+                        }
+                        val rewritten = try {
+                            generateOnce(
+                                promptText = rewritePrompt,
+                                thinking = false,
+                                sampler = SamplerConfig(
+                                    topK = topK,
+                                    topP = topP.toDouble(),
+                                    temperature = 0.2
+                                ),
+                                statusLabel = "検算結果を本文に反映中",
+                                keepThought = rawThought
+                            ).first
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // 書き直しに失敗したら1パス目の本文をそのまま使う。
+                            throwIfCancelled()
+                            ""
+                        }
+                        throwIfCancelled()
+                        // 書き直し側がcalcブロックを付けたら除去し、変数は統合する。
+                        val rewriteEvaluation = evaluateCalcBlocks(rewritten)
+                        val merged = if (rewriteEvaluation.variables.isEmpty()) {
+                            evaluation
+                        } else {
+                            evaluation.copy(
+                                variables = evaluation.variables + rewriteEvaluation.variables,
+                                verifiedLines = evaluation.verifiedLines +
+                                    rewriteEvaluation.verifiedLines
+                            )
+                        }
+                        val rewrittenBody = rewriteEvaluation.body
+                        finalizeCalcAnswer(
+                            if (rewrittenBody.isBlank()) evaluation.body else rewrittenBody,
+                            merged
+                        )
+                    } else {
+                        finalizeCalcAnswer(evaluation.body, evaluation)
+                    }
                     Triple(finalAnswer, rawThought, wasTruncated)
                 }
-                val (rawReplyText, thoughtText, wasTruncated) = reply
-                val replyText = appendCalcVerification(rawReplyText)
+                // calc検算とプレースホルダー置換は生成側（2パス目）で済んでいる。
+                val (replyText, thoughtText, wasTruncated) = reply
                 runCatching { conversationMemoryManager.saveTurn(if (imagePath != null) "$userMessage [画像を添付した]" else userMessage, replyText) }
                 messages[streamingIndex] =
                     ChatMessage(false, replyText, thoughtText, wasTruncated)
@@ -1744,42 +1829,70 @@ private fun translateKeepingCode(translator: LiteRtTranslator, text: String): St
 }
 
 /**
- * Finds ```calc blocks in the model reply, evaluates them with [Calculator],
- * and appends the verified results so arithmetic can be checked at a glance.
+ * calcブロックを評価した結果。
+ * body: calcブロックを除いた本文（{\変数名/} プレースホルダー入り）
+ * variables: 検算済み変数、verifiedLines: 検算セクション表示用
  */
-private fun appendCalcVerification(text: String): String {
-    val blockRegex = Regex("```calc\\s*\\n(.*?)```", RegexOption.DOT_MATCHES_ALL)
-    val blocks = blockRegex.findAll(text).toList()
-    if (blocks.isEmpty()) return stripLatex(text)
-    val verified = StringBuilder()
+private data class CalcEvaluation(
+    val body: String,
+    val variables: Map<String, Double>,
+    val verifiedLines: List<String>,
+    val hasCalc: Boolean
+)
+
+private val calcBlockRegex = Regex("```calc\\s*\\n(.*?)```", RegexOption.DOT_MATCHES_ALL)
+private val calcPlaceholderRegex = Regex("""\{\\([A-Za-z_][A-Za-z0-9_]*)/\}""")
+
+/** Finds ```calc blocks in the model reply and evaluates them with [Calculator]. */
+private fun evaluateCalcBlocks(text: String): CalcEvaluation {
+    val blocks = calcBlockRegex.findAll(text).toList()
+    val body = stripLatex(calcBlockRegex.replace(text, ""))
+        .replace(Regex("\n{3,}"), "\n\n")
+        .trim()
+    if (blocks.isEmpty()) return CalcEvaluation(body, emptyMap(), emptyList(), false)
+    val verified = mutableListOf<String>()
     // calcが複数ブロックに分かれていても変数を引き継げるよう共有する。
     val calcVariables = mutableMapOf<String, Double>()
+    var hasStatement = false
     for (block in blocks) {
         // コメントと空行だけのcalcブロックは検算対象にしない。
-        val hasStatement = block.groupValues[1].lines().any { line ->
+        val blockHasStatement = block.groupValues[1].lines().any { line ->
             val trimmed = line.trim()
             trimmed.isNotEmpty() && !trimmed.startsWith("#")
         }
-        if (!hasStatement) continue
+        if (!blockHasStatement) continue
+        hasStatement = true
         try {
-            for (line in Calculator.evaluateBlock(block.groupValues[1], calcVariables)) {
-                verified.appendLine(line)
-            }
+            verified.addAll(Calculator.evaluateBlock(block.groupValues[1], calcVariables))
         } catch (e: Calculator.CalcException) {
-            verified.appendLine("計算エラー: ${e.message}")
+            verified.add("計算エラー: ${e.message}")
         } catch (e: StackOverflowError) {
             // 異常に深い式でもアプリを落とさない。
-            verified.appendLine("計算エラー: 式が深すぎます")
+            verified.add("計算エラー: 式が深すぎます")
         }
     }
-    // calcブロック自体は計算過程なので表示から隠し、検算結果だけを見せる。
-    // 空calcだけの場合もブロックは除去し、検算セクションは出さない。
-    val stripped = stripLatex(blockRegex.replace(text, ""))
-        .replace(Regex("\n{3,}"), "\n\n")
-        .trim()
-    if (verified.isBlank()) return stripped
-    val verification = "---\n**計算機による検算**\n```\n" + verified.toString().trimEnd() + "\n```"
-    return if (stripped.isEmpty()) verification else stripped + "\n\n" + verification
+    return CalcEvaluation(body, calcVariables.toMap(), verified, hasStatement)
+}
+
+/** {\変数名/} プレースホルダーを検算済みの値に置換する。未知の名前はそのまま残す。 */
+private fun substituteCalcPlaceholders(text: String, variables: Map<String, Double>): String {
+    if (variables.isEmpty()) return text
+    return calcPlaceholderRegex.replace(text) { match ->
+        val value = variables[match.groupValues[1]]
+        if (value != null) Calculator.format(value) else match.value
+    }
+}
+
+/**
+ * 本文（プレースホルダー入り）を最終表示にする。
+ * プレースホルダーを検算値に置換し、検算セクションを末尾に付ける。
+ */
+private fun finalizeCalcAnswer(body: String, evaluation: CalcEvaluation): String {
+    val substituted = substituteCalcPlaceholders(body, evaluation.variables)
+    if (evaluation.verifiedLines.isEmpty()) return substituted
+    val verification = "---\n**計算機による検算**\n```\n" +
+        evaluation.verifiedLines.joinToString("\n") + "\n```"
+    return if (substituted.isEmpty()) verification else substituted + "\n\n" + verification
 }
 
 /**

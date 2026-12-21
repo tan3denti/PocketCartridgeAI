@@ -989,6 +989,11 @@ private fun GemmaChatScreen() {
                         copyright = "Copyright 2026 tan3denti"
                     )
                     LicenseEntry(
+                        name = "HTML & Webカートリッジ（html-web-v1）",
+                        license = "Apache License 2.0",
+                        copyright = "Copyright 2026 tan3denti"
+                    )
+                    LicenseEntry(
                         name = "Material Symbols（アイコン）",
                         license = "Apache License 2.0",
                         copyright = "Copyright Google LLC"

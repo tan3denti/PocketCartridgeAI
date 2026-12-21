@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
@@ -1458,7 +1459,9 @@ private fun GemmaChatScreen() {
         generationJob?.cancel()
     }
 
-    Column(
+    // タブレットモード: 横幅600dp以上では本文を最大840dpに抑えて中央寄せし、
+    // 余白を広げる。Questの大きなパネルやタブレットで間延びしないようにする。
+    BoxWithConstraints(
         Modifier
             .fillMaxSize()
             .imePadding()
@@ -1468,8 +1471,15 @@ private fun GemmaChatScreen() {
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
             ) { focusManager.clearFocus() }
-            .padding(12.dp)
     ) {
+        val isTablet = maxWidth >= 600.dp
+        Column(
+            Modifier
+                .fillMaxSize()
+                .widthIn(max = if (isTablet) 840.dp else Dp.Unspecified)
+                .align(Alignment.Center)
+                .padding(if (isTablet) 24.dp else 12.dp)
+        ) {
         // 上部はカートリッジと歯車（設定）だけに絞る。
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1733,7 +1743,20 @@ private fun GemmaChatScreen() {
                     }
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+            // 入力欄は全幅にして、ボタン類は下の行に置く。横並びだと
+            // Questのパネル幅では入力欄が細くなり、長文が縦長になってしまう。
+            Column(modifier = Modifier.padding(top = 8.dp)) {
+                OutlinedTextField(
+                    value = inputText,
+                    onValueChange = { inputText = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    // 3行を超えたら入力欄の中でスクロールする。
+                    maxLines = 3,
+                    placeholder = { Text("メッセージを入力...") }
+                    // 生成中でも入力できる（送信は完了/中止後）。
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
                 // 応答モードのプルアップ（高速/思考）。
                 FilledTonalButton(
                     enabled = !isBusy,
@@ -1759,14 +1782,7 @@ private fun GemmaChatScreen() {
                         modifier = Modifier.size(24.dp)
                     )
                 }
-                OutlinedTextField(
-                    value = inputText,
-                    onValueChange = { inputText = it },
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text("メッセージを入力...") }
-                    // 生成中でも入力できる（送信は完了/中止後）。
-                )
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.weight(1f))
                 if (isGenerating) {
                     // Gemmaのターン中は送信ボタンが中止ボタンになる。
                     Button(onClick = { stopGeneration() }) { IconText(R.drawable.ic_stop, "中止") }
@@ -1796,7 +1812,9 @@ private fun GemmaChatScreen() {
                         )
                     }
                 }
+                }
             }
+        }
         }
     }
 }

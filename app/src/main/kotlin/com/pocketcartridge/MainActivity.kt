@@ -284,6 +284,18 @@ private fun GemmaChatScreen() {
                 )
                 try {
                     candidate.initialize()
+                    // テキスト専用モデル（Llama等）はvision有効でも初期化は通るが、
+                    // 会話作成時に tflitevisionencoder が無くて失敗する。
+                    // ここで会話を1つ作って閉じ、使えるか確かめてから採用する。
+                    candidate.createConversation(
+                        ConversationConfig(
+                            samplerConfig = SamplerConfig(
+                                topK = topK,
+                                topP = topP.toDouble(),
+                                temperature = temperature.toDouble()
+                            )
+                        )
+                    ).close()
                     candidate to true
                 } catch (error: Exception) {
                     candidate.close()

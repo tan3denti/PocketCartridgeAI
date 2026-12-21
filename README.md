@@ -16,3 +16,9 @@ The chat screen provides two thinking modes:
 - **OFF**: asks for a concise answer
 
 The selected mode is stored in app-private SharedPreferences. The current LiteRT-LM integration controls thinking through prompts rather than a dedicated model API setting.
+
+## License
+
+Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) and
+[NOTICE](NOTICE) for details, including third-party components such as the
+bundled Material Symbols icons.

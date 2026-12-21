@@ -148,6 +148,12 @@ private fun GemmaChatScreen() {
     var editingTemplateId by remember { mutableStateOf<String?>(null) }
     var templateDraft by remember { mutableStateOf("") }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showLicensesDialog by remember { mutableStateOf(false) }
+    // 設定の各セクションの開閉状態（閉じると見出しだけになる）。
+    var settingsParamsExpanded by remember { mutableStateOf(true) }
+    var settingsModelExpanded by remember { mutableStateOf(true) }
+    var settingsMemoryExpanded by remember { mutableStateOf(true) }
+    var settingsLicenseExpanded by remember { mutableStateOf(true) }
     var showModeSheet by remember { mutableStateOf(false) }
     val chatListState = rememberLazyListState()
     // 下端に追従するか。ユーザーが上にスクロールして読んでいる間は止める。
@@ -823,7 +829,12 @@ private fun GemmaChatScreen() {
 
                     // --- Gemma生成パラメータ ---
                     HorizontalDivider()
-                    Text("Gemma生成パラメータ", style = MaterialTheme.typography.titleSmall)
+                    SettingsSectionHeader(
+                        title = "Gemma生成パラメータ",
+                        expanded = settingsParamsExpanded,
+                        onToggle = { settingsParamsExpanded = !settingsParamsExpanded }
+                    )
+                    if (settingsParamsExpanded) {
                     Text("temperature: ${"%.2f".format(temperature)}（0=決定的、2=自由）")
                     Slider(
                         value = temperature,
@@ -881,10 +892,16 @@ private fun GemmaChatScreen() {
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("生成パラメータを既定値に戻す") }
+                    }
 
                     // --- モデル ---
                     HorizontalDivider()
-                    Text("モデル", style = MaterialTheme.typography.titleSmall)
+                    SettingsSectionHeader(
+                        title = "モデル",
+                        expanded = settingsModelExpanded,
+                        onToggle = { settingsModelExpanded = !settingsModelExpanded }
+                    )
+                    if (settingsModelExpanded) {
                     TextButton(
                         enabled = !isBusy,
                         onClick = {
@@ -914,10 +931,16 @@ private fun GemmaChatScreen() {
                         onClick = { useTranslation = false },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("モデル設定をリセット（翻訳OFF）") }
+                    }
 
                     // --- メモリとチャット ---
                     HorizontalDivider()
-                    Text("メモリとチャット", style = MaterialTheme.typography.titleSmall)
+                    SettingsSectionHeader(
+                        title = "メモリとチャット",
+                        expanded = settingsMemoryExpanded,
+                        onToggle = { settingsMemoryExpanded = !settingsMemoryExpanded }
+                    )
+                    if (settingsMemoryExpanded) {
                     TextButton(
                         enabled = !isBusy && !isGenerating,
                         onClick = {
@@ -925,10 +948,87 @@ private fun GemmaChatScreen() {
                             showResetDialog = true
                         }
                     ) { Text("メモリとチャットを消してリセット") }
+                    }
+
+                    // --- ライセンス ---
+                    HorizontalDivider()
+                    SettingsSectionHeader(
+                        title = "ライセンス",
+                        expanded = settingsLicenseExpanded,
+                        onToggle = { settingsLicenseExpanded = !settingsLicenseExpanded }
+                    )
+                    if (settingsLicenseExpanded) {
+                    TextButton(
+                        onClick = {
+                            showSettingsDialog = false
+                            showLicensesDialog = true
+                        }
+                    ) { Text("使用アセット・著作権表示") }
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = { showSettingsDialog = false }) { Text("閉じる") }
+            }
+        )
+    }
+
+    if (showLicensesDialog) {
+        AlertDialog(
+            onDismissRequest = { showLicensesDialog = false },
+            title = { Text("使用アセット・著作権表示") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    LicenseEntry(
+                        name = "PocketCartridgeAI",
+                        license = "Apache License 2.0",
+                        copyright = "Copyright 2026 tan3denti"
+                    )
+                    LicenseEntry(
+                        name = "Material Symbols（アイコン）",
+                        license = "Apache License 2.0",
+                        copyright = "Copyright Google LLC"
+                    )
+                    LicenseEntry(
+                        name = "AndroidX / Jetpack Compose",
+                        license = "Apache License 2.0",
+                        copyright = "Copyright The Android Open Source Project"
+                    )
+                    LicenseEntry(
+                        name = "LiteRT-LM",
+                        license = "Apache License 2.0",
+                        copyright = "Copyright Google LLC"
+                    )
+                    LicenseEntry(
+                        name = "ONNX Runtime",
+                        license = "MIT License",
+                        copyright = "Copyright Microsoft Corporation"
+                    )
+                    LicenseEntry(
+                        name = "SentencePiece",
+                        license = "Apache License 2.0",
+                        copyright = "Copyright Google LLC"
+                    )
+                    LicenseEntry(
+                        name = "Kotlin",
+                        license = "Apache License 2.0",
+                        copyright = "Copyright JetBrains s.r.o."
+                    )
+                    Text(
+                        "Gemmaモデル本体はアプリに同梱されていません。取り込んだモデルには、そのモデルの利用規約（Gemma Terms of Use等）が適用されます。",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        "各ライセンスの全文は、リポジトリのLICENSEおよびNOTICEファイルに記載しています。",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLicensesDialog = false }) { Text("閉じる") }
             }
         )
     }
@@ -1792,5 +1892,45 @@ private fun TypingIndicator() {
         }
         Spacer(Modifier.width(4.dp))
         Text("生成中", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+
+// 設定ダイアログの折りたたみ可能なセクション見出し。
+@Composable
+private fun SettingsSectionHeader(
+    title: String,
+    expanded: Boolean,
+    onToggle: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onToggle() }
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            title,
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.weight(1f)
+        )
+        Icon(
+            painter = painterResource(
+                if (expanded) R.drawable.ic_keyboard_arrow_up
+                else R.drawable.ic_keyboard_arrow_down
+            ),
+            contentDescription = if (expanded) "$title を閉じる" else "$title を開く"
+        )
+    }
+}
+
+// 著作権表示ダイアログの1項目。
+@Composable
+private fun LicenseEntry(name: String, license: String, copyright: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(name, style = MaterialTheme.typography.titleSmall)
+        Text(license, style = MaterialTheme.typography.bodySmall)
+        Text(copyright, style = MaterialTheme.typography.bodySmall)
     }
 }

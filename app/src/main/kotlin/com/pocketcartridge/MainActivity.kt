@@ -1226,7 +1226,7 @@ private fun GemmaChatScreen() {
                         // 計算で得た数は本文に直接書かせず、{\変数名/} プレースホルダーで
                         // 書かせてシステム側が検算済みの値に置換する。本文の暗算と
                         // 検算結果が食い違う事故（本文530本 vs 検算459）を防ぐため。
-                        appendLine("IMPORTANT: In the final answer, never write a number that came from the calc block directly. Instead write a placeholder made of {\\, the exact calc variable name, and /}. For example, if the calc variable is final_amount, write {\\final_amount/} (do not add any prefix such as variable_). Example sentence: The total is {\\final_amount/} yen. The app replaces each placeholder with the verified value. Numbers given in the question may be written directly.")
+                        appendLine("IMPORTANT: In the final answer, never write a number that came from the calc block directly. Instead write the variable name between double semicolons. For example, if the calc variable is final_amount, write ;;final_amount;; (exact name only, do not add any prefix such as variable_). Example sentence: The total is ;;final_amount;; yen. The app replaces each placeholder with the verified value. Numbers given in the question may be written directly.")
                         append("Use placeholders for every derived number in the answer, including intermediate results you mention.")
                     }
                     if (translate) prompt = activeTranslator!!.toEnglish(prompt)
@@ -1352,7 +1352,7 @@ private fun GemmaChatScreen() {
                         val rewritePrompt = buildString {
                             appendLine("Rewrite the draft answer below so it uses the verified calculation results.")
                             appendLine("Answer in the same language as the QUESTION below, even if the draft is in another language. Output only the rewritten final answer, with no calc block and no explanation of the rewrite.")
-                            appendLine("IMPORTANT: Never write a number that came from the calculation directly. Write a placeholder made of {\\, the exact variable name from VERIFIED VARIABLES, and /} instead. For example, for final_amount write {\\final_amount/} (do not add any prefix such as variable_). The app replaces placeholders with the verified values. Numbers given in the question may be written directly.")
+                            appendLine("IMPORTANT: Never write a number that came from the calculation directly. Write the exact variable name from VERIFIED VARIABLES between double semicolons instead. For example, for final_amount write ;;final_amount;; (exact name only, do not add any prefix such as variable_). The app replaces placeholders with the verified values. Numbers given in the question may be written directly.")
                             appendLine()
                             appendLine("QUESTION:")
                             appendLine(userMessage)
@@ -1864,7 +1864,8 @@ private data class CalcEvaluation(
 )
 
 private val calcBlockRegex = Regex("```calc\\s*\\n(.*?)```", RegexOption.DOT_MATCHES_ALL)
-private val calcPlaceholderRegex = Regex("""\{\\([A-Za-z_][A-Za-z0-9_]*)/\}""")
+// プレースホルダーは ;;変数名;; 形式。旧形式 {\変数名/} も取りこぼし対策で置換する。
+private val calcPlaceholderRegex = Regex(""";;([A-Za-z_][A-Za-z0-9_]*);;|\{\\([A-Za-z_][A-Za-z0-9_]*)/\}""")
 
 /** Finds ```calc blocks in the model reply and evaluates them with [Calculator]. */
 private fun evaluateCalcBlocks(text: String): CalcEvaluation {
@@ -1901,7 +1902,7 @@ private fun evaluateCalcBlocks(text: String): CalcEvaluation {
 private fun substituteCalcPlaceholders(text: String, variables: Map<String, Double>): String {
     if (variables.isEmpty()) return text
     return calcPlaceholderRegex.replace(text) { match ->
-        val name = match.groupValues[1]
+        val name = match.groupValues[1].ifEmpty { match.groupValues[2] }
         // モデルが {\variable_water_in/} のように variable_ を前置して
         // しまうことがあるので、その場合は剥がして引き直す。
         val value = variables[name]

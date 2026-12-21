@@ -1358,7 +1358,13 @@ private fun GemmaChatScreen() {
                     // 検算済み変数を渡して本文だけ書き直させ、派生した数は
                     // {\変数名/} プレースホルダーで書かせてシステムが置換する。
                     val evaluation = evaluateCalcBlocks(translatedAnswer)
-                    val finalAnswer = if (evaluation.hasCalc && evaluation.variables.isNotEmpty() && evaluation.hasDerivedValue) {
+                    // 2パス目は条件付き。本文に置換できるプレースホルダーが
+                    // 既にあれば置換だけで本文と検算が一致するので書き直さない。
+                    val needsRewrite = evaluation.hasCalc &&
+                        evaluation.variables.isNotEmpty() &&
+                        evaluation.hasDerivedValue &&
+                        !hasUsableCalcPlaceholder(evaluation.body, evaluation.variables)
+                    val finalAnswer = if (needsRewrite) {
                         statusText = "検算結果を本文に反映中"
                         val variableLines = evaluation.variables.entries.joinToString("\n") {
                             "${it.key} = ${Calculator.format(it.value)}"
@@ -1942,6 +1948,19 @@ private fun isDerivedCalcStatement(line: String): Boolean {
         rhs !in setOf("pi", "e", "tau")
     ) return false
     return true
+}
+
+/** 本文に、検算済み変数へ置換できるプレースホルダーがあるか。 */
+private fun hasUsableCalcPlaceholder(body: String, variables: Map<String, Double>): Boolean {
+    if (variables.isEmpty()) return false
+    return calcPlaceholderRegex.findAll(body).any { match ->
+        val name = match.groupValues[1].ifEmpty { match.groupValues[2] }
+        val stripped = if (name.startsWith("variable_", ignoreCase = true)) {
+            name.substring("variable_".length)
+        } else name
+        variables.containsKey(name) || variables.containsKey(stripped) ||
+            variables.keys.any { it.equals(stripped, ignoreCase = true) }
+    }
 }
 
 /** ;;変数名;; プレースホルダーを検算済みの値に置換する。未知の名前はそのまま残す。 */

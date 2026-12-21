@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
 """Generate the sample html-web-v1.pcart into app assets.
 
-This replaces the inline Python that used to live in
-.github/workflows/build.yml, so the sample cartridge prompt can be
-edited in a normal file instead of inside the workflow YAML.
+The repository root keeps the legacy html-web-v1.pcart (old manifest /
+prompts shape and a `docs` FTS table). This script reorganizes its
+entries into the current cartridge format (manifest.json with hashes,
+prompts.json with code_generation.template, and a knowledge table with
+knowledge_fts) that CartridgeManager can load, and writes the result to
+app assets. The cartridge contents are licensed under Apache-2.0, the
+same as the app; a LICENSE.txt stating this is bundled inside the
+.pcart. If the legacy file is missing, a small built-in sample is used.
+
 The workflow step should run: python3 tools/generate_sample_cartridge.py
 """
 import hashlib
@@ -14,6 +20,7 @@ import tempfile
 import zipfile
 
 ASSETS_DIR = "app/src/main/assets"
+LEGACY_PCART_PATH = "html-web-v1.pcart"
 os.makedirs(ASSETS_DIR, exist_ok=True)
 PCART_PATH = os.path.join(ASSETS_DIR, "html-web-v1.pcart")
 
@@ -32,14 +39,14 @@ ENTRIES = [
      "<form action=\"/submit\" method=\"post\">\n  <label for=\"name\">名前:</label>\n"
      "  <input type=\"text\" id=\"name\" name=\"name\" required>\n"
      "  <button type=\"submit\">送信</button>\n</form>",
-     "MDN Web Docs 概要", "CC-BY-SA 2.5"),
+     "PocketCartridgeAI sample", "Apache-2.0"),
     (2, "CSS flex Flexboxレイアウト",
      ".container {\n  display: flex;\n  justify-content: space-between;\n"
      "  align-items: center;\n  gap: 16px;\n}",
-     "CSS Layout Guide", "MIT"),
+     "PocketCartridgeAI sample", "Apache-2.0"),
     (3, "HTML button ボタン要素",
      "<button type=\"button\" class=\"primary-btn\">クリック</button>",
-     "HTML Standard Reference", "CC0"),
+     "PocketCartridgeAI sample", "Apache-2.0"),
 ]
 
 
@@ -49,6 +56,45 @@ def sha256_file(path):
         for chunk in iter(lambda: f.read(8192), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+LICENSE_TEXT = """HTML & Web cartridge (html-web-v1)
+Copyright 2026 tan3denti
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+"""
+
+
+def load_legacy_entries():
+    """Read (title, tags, content) rows from the legacy root cartridge."""
+    if not os.path.isfile(LEGACY_PCART_PATH):
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        with zipfile.ZipFile(LEGACY_PCART_PATH) as zf:
+            zf.extract("knowledge.db", tmp)
+        conn = sqlite3.connect(os.path.join(tmp, "knowledge.db"))
+        try:
+            rows = conn.execute(
+                "SELECT title, tags, content FROM docs ORDER BY rowid"
+            ).fetchall()
+        finally:
+            conn.close()
+    if not rows:
+        return None
+    return [
+        (index + 1, title, content, tags, "Apache-2.0")
+        for index, (title, tags, content) in enumerate(rows)
+    ]
 
 
 def main():
@@ -77,7 +123,8 @@ def main():
                 title, content, content='knowledge', content_rowid='id'
             )
         """)
-        cur.executemany("INSERT INTO knowledge VALUES (?, ?, ?, ?, ?)", ENTRIES)
+        entries = load_legacy_entries() or ENTRIES
+        cur.executemany("INSERT INTO knowledge VALUES (?, ?, ?, ?, ?)", entries)
         cur.execute("INSERT INTO knowledge_fts(knowledge_fts) VALUES('rebuild')")
         conn.commit()
         conn.close()
@@ -89,6 +136,7 @@ def main():
             "compatible_base_models": ["gemma-4-e2b"],
             "languages": ["html", "css"],
             "frameworks": ["vanilla"],
+            "license": "Apache-2.0",
             "hashes": {
                 "prompts": sha256_file(prompts_path),
                 "knowledge_db": sha256_file(db_path),
@@ -101,6 +149,7 @@ def main():
             zf.write(manifest_path, "manifest.json")
             zf.write(prompts_path, "prompts.json")
             zf.write(db_path, "knowledge.db")
+            zf.writestr("LICENSE.txt", LICENSE_TEXT)
     print("Generated:", PCART_PATH)
 
 

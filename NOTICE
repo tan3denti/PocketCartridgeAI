@@ -13,6 +13,15 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 
+Bundled cartridge
+-----------------
+
+HTML & Web cartridge (html-web-v1), including the entries reorganized
+from the legacy html-web-v1.pcart into the current cartridge format
+by tools/generate_sample_cartridge.py
+  Apache License 2.0
+  Copyright 2026 tan3denti
+
 Third-party components
 ----------------------
 

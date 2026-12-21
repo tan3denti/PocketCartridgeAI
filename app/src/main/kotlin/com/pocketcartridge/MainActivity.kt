@@ -284,6 +284,18 @@ private fun GemmaChatScreen() {
                 )
                 try {
                     candidate.initialize()
+                    // テキスト専用モデル（Llama等）はvision有効でも初期化は通るが、
+                    // 会話作成時に tflitevisionencoder が無くて失敗する。
+                    // ここで会話を1つ作って閉じ、使えるか確かめてから採用する。
+                    candidate.createConversation(
+                        ConversationConfig(
+                            samplerConfig = SamplerConfig(
+                                topK = topK,
+                                topP = topP.toDouble(),
+                                temperature = temperature.toDouble()
+                            )
+                        )
+                    ).close()
                     candidate to true
                 } catch (error: Exception) {
                     candidate.close()
@@ -1210,6 +1222,8 @@ private fun GemmaChatScreen() {
                         appendLine("If some details are ambiguous, state a reasonable assumption explicitly and still give a calculated answer. Do not end with only saying it is impossible to calculate.")
                         // 計算不要な質問で空のcalcブロックや計算注記を書かないようにする。
                         appendLine("Only include a calc block when the current request actually requires a numeric calculation. If no calculation is needed, do not include a calc block and do not mention calculations, calc blocks, or previous tasks at all; just answer the question.")
+                        appendLine("Example: a proof, parity, or logic question needs no calc block, even if the conclusion is a number. Answer it directly in words; do not verify a constant such as g = 1 with calc.")
+                        appendLine("Write math as plain text. Do not use LaTeX delimiters such as \$\$...\$\$ or \$...\$.")
                         // 計算はアプリ側の計算機（Calculator）で検算する。
                         appendLine("For calculations, include a fenced code block tagged calc with one assignment per line, including unit conversions (for example: distance_cm = 384400 * 1000 * 100). The app evaluates the calc block with a calculator and appends the verified results, so do not do arithmetic only in your head.")
                         // calcブロックの文法を明示する。Python風記法も計算機側で受け付ける。
@@ -1226,7 +1240,7 @@ private fun GemmaChatScreen() {
                         // 計算で得た数は本文に直接書かせず、{\変数名/} プレースホルダーで
                         // 書かせてシステム側が検算済みの値に置換する。本文の暗算と
                         // 検算結果が食い違う事故（本文530本 vs 検算459）を防ぐため。
-                        appendLine("IMPORTANT: In the final answer, never write a number that came from the calc block directly. Instead write a placeholder made of {\\, the exact calc variable name, and /}. For example, if the calc variable is final_amount, write {\\final_amount/} (do not add any prefix such as variable_). Example sentence: The total is {\\final_amount/} yen. The app replaces each placeholder with the verified value. Numbers given in the question may be written directly.")
+                        appendLine("IMPORTANT: In the final answer, never write a number that came from the calc block directly. Instead write the variable name between double semicolons. For example, if the calc variable is final_amount, write ;;final_amount;; (exact name only, do not add any prefix such as variable_). Example sentence: The total is ;;final_amount;; yen. The app replaces each placeholder with the verified value. Numbers given in the question may be written directly.")
                         append("Use placeholders for every derived number in the answer, including intermediate results you mention.")
                     }
                     if (translate) prompt = activeTranslator!!.toEnglish(prompt)
@@ -1344,15 +1358,15 @@ private fun GemmaChatScreen() {
                     // 検算済み変数を渡して本文だけ書き直させ、派生した数は
                     // {\変数名/} プレースホルダーで書かせてシステムが置換する。
                     val evaluation = evaluateCalcBlocks(translatedAnswer)
-                    val finalAnswer = if (evaluation.hasCalc && evaluation.variables.isNotEmpty()) {
+                    val finalAnswer = if (evaluation.hasCalc && evaluation.variables.isNotEmpty() && evaluation.hasDerivedValue) {
                         statusText = "検算結果を本文に反映中"
                         val variableLines = evaluation.variables.entries.joinToString("\n") {
                             "${it.key} = ${Calculator.format(it.value)}"
                         }
                         val rewritePrompt = buildString {
-                            appendLine("Rewrite the draft answer below so it uses the verified calculation results.")
+                            appendLine("Rewrite the draft answer below so it uses the verified calculation results. Keep the ENTIRE draft: every section, explanation, and step, in the same structure and about the same length. Do not summarize, shorten, or drop the reasoning; only fix the numbers (as placeholders) and any sentence that depended on a wrong number. Never output only the conclusion.")
                             appendLine("Answer in the same language as the QUESTION below, even if the draft is in another language. Output only the rewritten final answer, with no calc block and no explanation of the rewrite.")
-                            appendLine("IMPORTANT: Never write a number that came from the calculation directly. Write a placeholder made of {\\, the exact variable name from VERIFIED VARIABLES, and /} instead. For example, for final_amount write {\\final_amount/} (do not add any prefix such as variable_). The app replaces placeholders with the verified values. Numbers given in the question may be written directly.")
+                            appendLine("IMPORTANT: Never write a number that came from the calculation directly. Write the exact variable name from VERIFIED VARIABLES between double semicolons instead. For example, for final_amount write ;;final_amount;; (exact name only, do not add any prefix such as variable_). The app replaces placeholders with the verified values. Numbers given in the question may be written directly.")
                             appendLine()
                             appendLine("QUESTION:")
                             appendLine(userMessage)
@@ -1395,8 +1409,12 @@ private fun GemmaChatScreen() {
                             )
                         }
                         val rewrittenBody = rewriteEvaluation.body
+                        // 書き直しが結論だけに縮んでしまったら捨てて、
+                        // 1パス目の本文にプレースホルダー置換だけ適用する。
+                        val useRewrite = rewrittenBody.isNotBlank() &&
+                            rewrittenBody.length >= evaluation.body.length * 2 / 5
                         finalizeCalcAnswer(
-                            if (rewrittenBody.isBlank()) evaluation.body else rewrittenBody,
+                            if (useRewrite) rewrittenBody else evaluation.body,
                             merged
                         )
                     } else {
@@ -1860,11 +1878,15 @@ private data class CalcEvaluation(
     val body: String,
     val variables: Map<String, Double>,
     val verifiedLines: List<String>,
-    val hasCalc: Boolean
+    val hasCalc: Boolean,
+    // 演算を含む文があるか。g = 1 のような定数代入だけなら本文の
+    // 書き直し（2パス目）も検算表示も不要で、生成時間を倍にしない。
+    val hasDerivedValue: Boolean = false
 )
 
 private val calcBlockRegex = Regex("```calc\\s*\\n(.*?)```", RegexOption.DOT_MATCHES_ALL)
-private val calcPlaceholderRegex = Regex("""\{\\([A-Za-z_][A-Za-z0-9_]*)/\}""")
+// プレースホルダーは ;;変数名;; 形式。旧形式 {\変数名/} も取りこぼし対策で置換する。
+private val calcPlaceholderRegex = Regex("""[;；]{2}\s*([A-Za-z_][A-Za-z0-9_]*)\s*[;；]{2}|\{\\([A-Za-z_][A-Za-z0-9_]*)/\}""")
 
 /** Finds ```calc blocks in the model reply and evaluates them with [Calculator]. */
 private fun evaluateCalcBlocks(text: String): CalcEvaluation {
@@ -1877,6 +1899,8 @@ private fun evaluateCalcBlocks(text: String): CalcEvaluation {
     // calcが複数ブロックに分かれていても変数を引き継げるよう共有する。
     val calcVariables = mutableMapOf<String, Double>()
     var hasStatement = false
+    var hasDerivedValue = false
+    var hasCalcError = false
     for (block in blocks) {
         // コメントと空行だけのcalcブロックは検算対象にしない。
         val blockHasStatement = block.groupValues[1].lines().any { line ->
@@ -1885,27 +1909,56 @@ private fun evaluateCalcBlocks(text: String): CalcEvaluation {
         }
         if (!blockHasStatement) continue
         hasStatement = true
+        if (block.groupValues[1].lines().any { isDerivedCalcStatement(it) }) {
+            hasDerivedValue = true
+        }
         try {
             verified.addAll(Calculator.evaluateBlock(block.groupValues[1], calcVariables))
         } catch (e: Calculator.CalcException) {
+            hasCalcError = true
             verified.add("計算エラー: ${e.message}")
         } catch (e: StackOverflowError) {
+            hasCalcError = true
             // 異常に深い式でもアプリを落とさない。
             verified.add("計算エラー: 式が深すぎます")
         }
     }
-    return CalcEvaluation(body, calcVariables.toMap(), verified, hasStatement)
+    // 定数代入だけのcalc（g = 1 など）は検算表示も出さない。
+    val shownVerified = if (hasDerivedValue || hasCalcError) verified else emptyList()
+    return CalcEvaluation(body, calcVariables.toMap(), shownVerified, hasStatement, hasDerivedValue)
 }
 
-/** {\変数名/} プレースホルダーを検算済みの値に置換する。未知の名前はそのまま残す。 */
+/**
+ * calcの1文が演算を含むか。数値リテラルや変数のコピーだけ
+ * （g = 1、final_number = g）は演算なしとみなす。
+ */
+private fun isDerivedCalcStatement(line: String): Boolean {
+    val statement = line.substringBefore('#').trim()
+    if (statement.isEmpty()) return false
+    val rhs = statement.substringAfter('=', statement).trim()
+        .removeSurrounding("(", ")").trim()
+    if (rhs.matches(Regex("""[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?"""))) return false
+    if (rhs.matches(Regex("""[A-Za-z_][A-Za-z0-9_]*""")) &&
+        rhs !in setOf("pi", "e", "tau")
+    ) return false
+    return true
+}
+
+/** ;;変数名;; プレースホルダーを検算済みの値に置換する。未知の名前はそのまま残す。 */
 private fun substituteCalcPlaceholders(text: String, variables: Map<String, Double>): String {
     if (variables.isEmpty()) return text
     return calcPlaceholderRegex.replace(text) { match ->
-        val name = match.groupValues[1]
+        val name = match.groupValues[1].ifEmpty { match.groupValues[2] }
         // モデルが {\variable_water_in/} のように variable_ を前置して
         // しまうことがあるので、その場合は剥がして引き直す。
+        val stripped = if (name.startsWith("variable_", ignoreCase = true)) {
+            name.substring("variable_".length)
+        } else name
         val value = variables[name]
-            ?: name.removePrefix("variable_").takeIf { it != name }?.let { variables[it] }
+            ?: variables[stripped]
+            ?: variables.entries.singleOrNull {
+                it.key.equals(stripped, ignoreCase = true)
+            }?.value
         if (value != null) Calculator.format(value) else match.value
     }
 }

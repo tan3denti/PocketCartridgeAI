@@ -154,10 +154,20 @@ class ConversationMemoryManager(context: Context) :
             .distinct()
         if (usableQueries.isEmpty()) return emptyList()
 
+        // 全履歴をメモリに読まず、SQL側でLIKEフィルタして上限を付ける。
+        val where = usableQueries.joinToString(" OR ") {
+            "(user_text LIKE ? ESCAPE '\\' OR assistant_text LIKE ? ESCAPE '\\')"
+        }
+        val args = usableQueries.flatMap { query ->
+            val pattern = "%" + query.replace("\\", "\\\\")
+                .replace("%", "\\%").replace("_", "\\_") + "%"
+            listOf(pattern, pattern)
+        }.toTypedArray()
         val candidates = mutableListOf<Turn>()
         readableDatabase.rawQuery(
-            "SELECT id, user_text, assistant_text FROM conversation_turns ORDER BY id DESC",
-            null
+            "SELECT id, user_text, assistant_text FROM conversation_turns " +
+                "WHERE $where ORDER BY id DESC LIMIT 200",
+            args
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 candidates.add(

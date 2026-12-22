@@ -88,3 +88,27 @@ class CartridgeRetrievalPlanner(
         }
     }
 }
+
+/**
+ * 推論を使わないルールベース判定。雑談・挨拶・計算だけの質問では
+ * 知識検索を止めてコンテキスト汚染を防ぎ、比較・集計では全件、
+ * それ以外は検索する。
+ */
+fun planRetrievalRuleBased(userQuestion: String): RetrievalMode {
+    val q = userQuestion.trim()
+    if (q.isEmpty()) return RetrievalMode.NONE
+    val aggregation = listOf(
+        "一番", "最も", "比較", "ランキング", "一覧", "全部", "すべて",
+        "少ない", "多い", "早い", "安い", "高い", "合計", "平均"
+    )
+    if (aggregation.any { q.contains(it) }) return RetrievalMode.ALL
+    val chitchat = listOf(
+        "こんにちは", "こんばんは", "おはよう", "ありがとう", "お疲れ",
+        "元気", "好き", "嫌い", "どう思う", "眠い", "疲れた"
+    )
+    if (q.length <= 30 && chitchat.any { q.contains(it) }) return RetrievalMode.NONE
+    // 数字と演算子だけに近い計算質問は知識不要。
+    val calcLike = q.replace(Regex("""[0-9０-９+\-*/×÷=().,%％円個本分秒時間日年月 　]"""), "")
+    if (q.any { it.isDigit() } && calcLike.length <= 6) return RetrievalMode.NONE
+    return RetrievalMode.SEARCH
+}

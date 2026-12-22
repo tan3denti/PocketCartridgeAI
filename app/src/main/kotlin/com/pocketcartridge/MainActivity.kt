@@ -1160,7 +1160,18 @@ private fun GemmaChatScreen() {
                         // 各カートリッジ内の順位（index）が小さいものを優先する。
                         // Planner（ルールベース）で検索要否を決める。雑談・計算では
                         // 知識を混ぜず、比較・集計では全件、それ以外は検索する。
-                        val retrievalMode = planRetrievalRuleBased(userMessage)
+                        val retrievalMode = planRetrievalCascade(
+                            engine = activeEngine,
+                            userQuestion = userMessage,
+                            cartridgeNames = activeCarts.map { it.manifest.name },
+                            onConversation = { conversation ->
+                                synchronized(conversationLock) {
+                                    activeConversation = conversation
+                                    conversationClosing.set(false)
+                                }
+                            }
+                        )
+                        throwIfCancelled()
                         val ranked = activeCarts.flatMapIndexed { cartIndex, cartridge ->
                             val entries = when (retrievalMode) {
                                 RetrievalMode.NONE -> emptyList()

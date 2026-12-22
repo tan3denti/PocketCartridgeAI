@@ -130,8 +130,9 @@ class CartridgeManager(private val context: Context) {
             if (hadTarget && !target.renameTo(backup)) {
                 return CartridgeResult.Failure("既存カートリッジの退避に失敗しました")
             }
-            val moved = extractionRoot.renameTo(target) || run {
-                extractionRoot.copyRecursively(target, overwrite = true)
+            val root = extractionRoot ?: return CartridgeResult.Failure("展開先がありません")
+            val moved = root.renameTo(target) || run {
+                root.copyRecursively(target, overwrite = true)
                 File(target, "manifest.json").isFile &&
                     File(target, "prompts.json").isFile &&
                     File(target, "knowledge.db").isFile

@@ -108,7 +108,7 @@ fun planRetrievalRuleBased(userQuestion: String): RetrievalMode {
     )
     if (q.length <= 30 && chitchat.any { q.contains(it) }) return RetrievalMode.NONE
     // 数字と演算子だけに近い計算質問は知識不要。
-    val calcLike = q.replace(Regex("[0-9０-９+\-*/×÷=().,%％円個本分秒時間日年月 　]"), "")
+    val calcLike = q.replace(Regex("""[0-9０-９+\-*/×÷=().,%％円個本分秒時間日年月 　]"""), "")
     if (q.any { it.isDigit() } && calcLike.length <= 6) return RetrievalMode.NONE
     return RetrievalMode.SEARCH
 }

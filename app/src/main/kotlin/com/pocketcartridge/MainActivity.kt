@@ -1158,8 +1158,17 @@ private fun GemmaChatScreen() {
                     } else {
                         // カートリッジ横断で知識を統合し、質問文の重複を避ける。
                         // 各カートリッジ内の順位（index）が小さいものを優先する。
+                        // Planner（ルールベース）で検索要否を決める。雑談・計算では
+                        // 知識を混ぜず、比較・集計では全件、それ以外は検索する。
+                        val retrievalMode = planRetrievalRuleBased(userMessage)
                         val ranked = activeCarts.flatMapIndexed { cartIndex, cartridge ->
-                            cartridgeManager.searchKnowledge(cartridge, userMessage)
+                            val entries = when (retrievalMode) {
+                                RetrievalMode.NONE -> emptyList()
+                                RetrievalMode.ALL -> cartridgeManager.getAllKnowledge(cartridge)
+                                RetrievalMode.SEARCH ->
+                                    cartridgeManager.searchKnowledge(cartridge, userMessage)
+                            }
+                            entries
                                 .mapIndexed { entryIndex, entry ->
                                     Triple(cartridge, entry, entryIndex * 100 + cartIndex)
                                 }

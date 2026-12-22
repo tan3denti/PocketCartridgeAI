@@ -135,10 +135,18 @@ object CartridgePacker {
             }
             promptsFile.writeText(promptsJson.toString(2), Charsets.UTF_8)
 
-            val slug = cartridgeName.replace(Regex("[^a-zA-Z0-9]+"), "-")
+            val baseSlug = cartridgeName.replace(Regex("[^a-zA-Z0-9]+"), "-")
                 .trim('-')
                 .lowercase()
                 .ifEmpty { "custom" }
+            // 日本語名など非ASCIIを含む名前はslugが衝突する（料理もペットも
+            // customになる）ため、名前のハッシュを混ぜてIDを一意にする。
+            val slug = if (cartridgeName.any { it.code > 127 }) {
+                val digest = MessageDigest.getInstance("SHA-256")
+                    .digest(cartridgeName.toByteArray(Charsets.UTF_8))
+                val hash = digest.take(4).joinToString("") { "%02x".format(it) }
+                "$baseSlug-$hash"
+            } else baseSlug
 
             val manifestFile = File(tmpDir, "manifest.json")
             val manifestJson = JSONObject().apply {

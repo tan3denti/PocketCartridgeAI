@@ -123,8 +123,25 @@ class CartridgeManager(private val context: Context) {
 
             val target = resolveCartridgeDir(manifest.cartridgeId)
                 ?: return CartridgeResult.Failure("不正なカートリッジIDです: ${manifest.cartridgeId}")
-            if (target.exists()) target.deleteRecursively()
-            if (!extractionRoot.renameTo(target)) extractionRoot.copyRecursively(target, overwrite = true)
+            // 既存を消してからコピーすると途中失敗で両方失うため、
+            // 展開完了後にrenameでスワップし、失敗時は旧を戻す。
+            val backup = File(cartridgesDirectory, "tmp_old_${System.currentTimeMillis()}")
+            val hadTarget = target.exists()
+            if (hadTarget && !target.renameTo(backup)) {
+                return CartridgeResult.Failure("既存カートリッジの退避に失敗しました")
+            }
+            val moved = extractionRoot.renameTo(target) || run {
+                extractionRoot.copyRecursively(target, overwrite = true)
+                File(target, "manifest.json").isFile &&
+                    File(target, "prompts.json").isFile &&
+                    File(target, "knowledge.db").isFile
+            }
+            if (!moved) {
+                target.deleteRecursively()
+                if (hadTarget) backup.renameTo(target)
+                return CartridgeResult.Failure("カートリッジの配置に失敗しました")
+            }
+            if (hadTarget) backup.deleteRecursively()
 
             CartridgeResult.Success(
                 Cartridge(
@@ -438,9 +455,12 @@ class CartridgeManager(private val context: Context) {
             }
         }
 
-        return template
-            .replace("{{user_request}}", userRequest)
-            .replace("{{knowledge}}", knowledge)
+        // プレースホルダは一度だけ走査する。単純なreplaceの連鎖だと
+        // ユーザー入力中の{{knowledge}}まで知識に置換されてしまう。
+        val placeholder = Regex("""\{\{(user_request|knowledge)\}\}""")
+        return placeholder.replace(template) { match ->
+            if (match.groupValues[1] == "user_request") userRequest else knowledge
+        }
     }
 
     fun delete(cartridgeId: String): Boolean {
@@ -450,7 +470,9 @@ class CartridgeManager(private val context: Context) {
     }
 
     fun installedIds(): List<String> =
-        cartridgesDirectory.listFiles()?.filter { it.isDirectory && isValidCartridgeId(it.name) }?.map { it.name } ?: emptyList()
+        cartridgesDirectory.listFiles()
+            ?.filter { it.isDirectory && !it.name.startsWith("tmp_") && isValidCartridgeId(it.name) }
+            ?.map { it.name } ?: emptyList()
 
     private fun validateKnowledgeDatabase(file: File) {
         val database = SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
